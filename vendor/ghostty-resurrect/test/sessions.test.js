@@ -5,8 +5,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { parseProcesses, parseOpenFiles, readHeader, sessionFromFile, resolvePane } = require("../lib/sessions");
-const { resumeCmd, buildRestoreScript } = require("../bin/ghostty-resurrect");
+const { parseProcesses, parseOpenFiles, readHeader, sessionFromFile, startTime, claudeRegistry, resolvePane } = require("../lib/sessions");
+const { resumeCmd, buildRestoreScript, activeSessionIds } = require("../bin/ghostty-resurrect");
 
 const idA = "01234567-1111-4222-8333-123456789abc";
 const idB = "01234567-2222-4222-8333-123456789abc";
@@ -93,4 +93,86 @@ test("restores explicit IDs and escapes directories in generated AppleScript", (
 test("preserves an isolated session store without interpreting shell punctuation", () => {
   const cmd = resumeCmd({ tool: "codex", sessionId: idA, sessionHome: "/test/it's $(literal)" });
   assert.equal(cmd, `CODEX_HOME='/test/it'\\''s $(literal)' codex resume ${idA}`);
+});
+
+function claudeFixture(t, { transcript = true } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ghostty-resurrect-claude-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const registry = path.join(dir, "registry");
+  const projects = path.join(dir, "config", "projects", "encoded");
+  fs.mkdirSync(registry);
+  fs.mkdirSync(projects, { recursive: true });
+  const transcriptPath = path.join(projects, `${idA}.jsonl`);
+  if (transcript) fs.writeFileSync(transcriptPath, "{}\n");
+  const write = (pid, extra = {}) => fs.writeFileSync(path.join(registry, `${pid}.json`),
+    JSON.stringify({ pid, started: "start-10", sessionId: idA, transcriptPath, cwd: "/claude-project", ...extra }));
+  return { dir, registry, transcriptPath, write };
+}
+const claudeAgent = (pid = 10, extra = {}) => agent(pid, "ttys001", { tool: "claude", ...extra });
+const started = (pid) => `start-${pid}`;
+
+test("Claude uses the hook-recorded conversation when no transcript is held open", (t) => {
+  const { dir, registry, write } = claudeFixture(t);
+  write(10);
+  const procs = [claudeAgent()];
+  const claude = claudeRegistry(registry, procs, started);
+  const result = resolvePane(pane(), procs, new Map(), header, claude);
+  assert.equal(result.tool, "claude");
+  assert.equal(result.sessionId, idA);
+  assert.equal(result.cwd, "/claude-project");
+  assert.equal(result.sessionHome, path.join(dir, "config"));
+  assert.equal("transcriptExists" in result, false);
+  assert.deepEqual([...activeSessionIds(new Map(), claude)], [idA]);
+});
+
+test("ignores hook records from reused PIDs, other tools and mismatched transcripts", (t) => {
+  const { registry, write } = claudeFixture(t);
+  write(10, { started: "an earlier process" });
+  write(20);
+  write(30, { started: "start-30", sessionId: idB });
+  fs.writeFileSync(path.join(registry, "40.json"), "not JSON");
+  const procs = [claudeAgent(), agent(20, "ttys002"), claudeAgent(30, { tty: "ttys003" }), claudeAgent(40, { tty: "ttys004" })];
+  assert.equal(claudeRegistry(registry, procs, started).size, 0);
+  assert.equal(claudeRegistry(path.join(registry, "absent"), procs, started).size, 0);
+  assert.throws(() => resolvePane(pane(), procs, new Map(), header, claudeRegistry(registry, procs, started)), /found 0/);
+});
+
+test("a Claude conversation without a transcript yet is restored as a shell", (t) => {
+  const { registry, write } = claudeFixture(t, { transcript: false });
+  write(10);
+  const procs = [claudeAgent()];
+  const result = resolvePane(pane(), procs, new Map(), header, claudeRegistry(registry, procs, started));
+  assert.equal(result.tool, "shell");
+  assert.equal(result.cwd, "/claude-project");
+  assert.equal(result.sessionId, undefined);
+});
+
+test("disagreeing open-transcript and hook evidence is ambiguous", (t) => {
+  const { registry, write } = claudeFixture(t);
+  write(10);
+  const procs = [claudeAgent()];
+  const claude = claudeRegistry(registry, procs, started);
+  const open = (id) => new Map([[10, { files: [`/config/projects/encoded/${id}.jsonl`] }]]);
+  assert.throws(() => resolvePane(pane(), procs, open(idB), header, claude), /found 2/);
+  assert.equal(resolvePane(pane(), procs, open(idA), header, claude).sessionId, idA);
+});
+
+test("finds a resumed Claude transcript in its original project folder", (t) => {
+  const { dir, registry, write } = claudeFixture(t);
+  const projects = path.join(dir, "config", "projects");
+  write(10, { transcriptPath: path.join(projects, "other-cwd", `${idA}.jsonl`) });
+  const procs = [claudeAgent()];
+  const result = resolvePane(pane(), procs, new Map(), header, claudeRegistry(registry, procs, started));
+  assert.equal(result.tool, "claude");
+  assert.equal(result.sessionFile, path.join(projects, "encoded", `${idA}.jsonl`));
+  fs.mkdirSync(path.join(projects, "third"));
+  fs.writeFileSync(path.join(projects, "third", `${idA}.jsonl`), "{}\n");
+  assert.throws(() => claudeRegistry(registry, procs, started), /2 transcripts/);
+});
+
+test("process start times use one format whatever the caller's locale", { skip: process.platform !== "darwin" }, (t) => {
+  const saved = process.env.LC_ALL;
+  t.after(() => { if (saved === undefined) delete process.env.LC_ALL; else process.env.LC_ALL = saved; });
+  process.env.LC_ALL = "en_GB.UTF-8";
+  assert.match(startTime(process.pid), /^[A-Z][a-z]{2} [A-Z][a-z]{2} +\d+ \d\d:\d\d:\d\d \d{4}$/);
 });

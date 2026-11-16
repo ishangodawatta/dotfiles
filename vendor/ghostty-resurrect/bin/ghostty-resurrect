@@ -8,7 +8,8 @@
  * session id. `restore` reopens Ghostty with the same tabs/panes and
  * auto-resumes each session via `claude --resume <id>` / `codex resume <id>`.
  *
- * Matches each foreground process to its open main session transcript.
+ * Matches each foreground process to its open main session transcript, or for
+ * Claude Code to the conversation its SessionStart hook recorded (claude-hook).
  * Ambiguous captures fail without overwriting the previous backup.
  *
  * Requirements: macOS, Ghostty >= 1.4.0 (AppleScript dictionary), Node >= 18 or Bun.
@@ -18,13 +19,14 @@
 const { homedir } = require("os");
 const { join, basename } = require("path");
 const { spawnSync } = require("child_process");
-const { readdirSync, statSync, existsSync, openSync, closeSync } = require("fs");
+const { readdirSync, readFileSync, statSync, existsSync, openSync, closeSync, unlinkSync } = require("fs");
 
 const HOME = homedir();
 const STORE = process.env.GHOSTTY_RESURRECT_DIR || join(HOME, ".config", "ghostty-resurrect");
+const CLAUDE_DIR = join(STORE, "claude");
 const US = ""; // field separator emitted by the capture AppleScript
 
-const { UUID, run, processes, inspectProcesses, sessionFromFile, resolvePane: resolveProcessPane } = require("../lib/sessions");
+const { UUID, run, processes, inspectProcesses, sessionFromFile, startTime, resolvePane: resolveProcessPane } = require("../lib/sessions");
 const { prepareStore, cleanInterruptedWrites, snapshotPath, readJSON, atomicJSON, panes, validateSnapshot,
   sameInstance, sessionIds, autoDecision } = require("../lib/storage");
 
@@ -79,15 +81,15 @@ function currentContext(procs = processes()) {
   return {
     bootId: run("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"]).trim(),
     ghosttyPid: instances[0]?.pid || null,
-    ghosttyStarted: instances.length ? run("/bin/ps", ["-p", String(instances[0].pid), "-o", "lstart="]).trim() : null,
+    ghosttyStarted: instances.length ? startTime(instances[0].pid) : null,
   };
 }
 
 function capture(name) {
   const windows = parseLayout(osascript(CAPTURE));
-  const { procs, files } = inspectProcesses();
+  const { procs, files, claude } = inspectProcesses(processes(), CLAUDE_DIR);
   for (const window of windows) for (const tab of window.tabs) {
-    tab.panes = tab.panes.map((pane) => resolveProcessPane(pane, procs, files));
+    tab.panes = tab.panes.map((pane) => resolveProcessPane(pane, procs, files, undefined, claude));
   }
   return validateSnapshot({ schemaVersion: 2, name, savedAt: new Date().toISOString(), context: currentContext(procs), windows });
 }
@@ -171,8 +173,8 @@ function autoBackup() {
   atomicJSON(statusPath, { checkedAt: new Date().toISOString(), status: decision.save ? "current" : "protected", reason: decision.reason, recoveryPending: decision.recoveryPending || Boolean(decision.state.awaiting) });
 }
 
-function activeSessionIds(files) {
-  const ids = new Set();
+function activeSessionIds(files, claude = new Map()) {
+  const ids = new Set([...claude.values()].map((session) => session.sessionId));
   for (const record of files.values()) for (const file of record.files) {
     const match = basename(file).match(/(?:^|-)([0-9a-f-]{36})\.jsonl$/i);
     if (match && UUID.test(match[1])) ids.add(match[1]);
@@ -192,11 +194,11 @@ function restoreSelection(snapshot, activeIds, terminalIds, missingOnly) {
 }
 
 function liveRestoreSelection(snapshot, missingOnly) {
-  const { files } = inspectProcesses();
+  const { files, claude } = inspectProcesses(processes(), CLAUDE_DIR);
   let terminalIds = new Set();
   try { terminalIds = new Set(panes({ windows: parseLayout(osascript(CAPTURE)) }).map((p) => p.terminalId)); }
   catch (error) { if (error.code !== "NO_WINDOWS") throw error; }
-  return restoreSelection(snapshot, activeSessionIds(files), terminalIds, missingOnly);
+  return restoreSelection(snapshot, activeSessionIds(files, claude), terminalIds, missingOnly);
 }
 
 async function restore(snapshot, missingOnly) {
@@ -228,6 +230,32 @@ async function restore(snapshot, missingOnly) {
     await new Promise((resolve) => setTimeout(resolve, 1000));
   } while (Date.now() < deadline);
   throw new Error(`Windows opened, but not all conversations resumed yet. Previous backup retained; check the new panes and retry restore --missing.${lastError ? ` ${lastError.message}` : ""}`);
+}
+
+// SessionStart hook: record which conversation the parent Claude process runs.
+// Prints nothing, because Claude adds hook stdout to the conversation context.
+function claudeHook(input, procs = processes()) {
+  const session = sessionFromFile("claude", input?.transcript_path || "");
+  if (!session || session.sessionId !== input.session_id) throw new Error("Hook input has no main Claude transcript");
+  let pid = process.ppid;
+  for (const seen = new Set(); !seen.has(pid); seen.add(pid)) {
+    const proc = procs.find((p) => p.pid === pid);
+    if (!proc) throw new Error("No Claude process found above the hook");
+    if (proc.tool === "claude") break;
+    pid = proc.ppid;
+  }
+  if (!procs.some((p) => p.pid === pid && p.tool === "claude")) throw new Error("No Claude process found above the hook");
+  prepareStore(STORE);
+  prepareStore(CLAUDE_DIR);
+  atomicJSON(join(CLAUDE_DIR, `${pid}.json`), { pid, started: startTime(pid), sessionId: session.sessionId,
+    transcriptPath: input.transcript_path, cwd: input.cwd, recordedAt: new Date().toISOString() });
+  // Remove records for exited Claude processes and abandoned temporary writes.
+  const live = new Set(procs.filter((p) => p.tool === "claude").map((p) => p.pid));
+  for (const name of readdirSync(CLAUDE_DIR)) {
+    const record = name.match(/^(\d+)\.json$/);
+    const stale = record ? !live.has(Number(record[1])) : /\.tmp$/.test(name) && Date.now() - statSync(join(CLAUDE_DIR, name)).mtimeMs > 60000;
+    if (stale) try { unlinkSync(join(CLAUDE_DIR, name)); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  }
 }
 
 function summarize(b) {
@@ -277,7 +305,11 @@ async function main() {
     }
     cleanInterruptedWrites(STORE);
   }
-  if (cmd === "backup") {
+  if (cmd === "claude-hook") {
+    // Never disturb the Claude session: failures leave capture to report them.
+    try { claudeHook(JSON.parse(readFileSync(0, "utf8"))); }
+    catch (error) { console.error(`ghostty-resurrect claude-hook: ${error.message}`); }
+  } else if (cmd === "backup") {
     const snapshot = capture(name);
     save(snapshot);
     if (name === "latest") {
@@ -329,13 +361,14 @@ Usage:
   ghostty-resurrect restore [name] --dry-run print the restore script
   ghostty-resurrect status [--brief]         check backup and recovery state
   ghostty-resurrect show [name]              inspect a backup
-  ghostty-resurrect list                     list backups`);
+  ghostty-resurrect list                     list backups
+  ghostty-resurrect claude-hook              Claude Code SessionStart hook (reads JSON on stdin)`);
     if (cmd && !["--help", "help"].includes(cmd)) process.exitCode = 1;
   }
 }
 
 module.exports = { capture, parseLayout, currentContext, resumeCmd, buildRestoreScript,
-  restoreSelection, activeSessionIds, summarize, CAPTURE };
+  restoreSelection, activeSessionIds, claudeHook, summarize, CAPTURE };
 if (require.main === module) {
   main().catch((error) => {
     if (process.argv[2] === "auto-backup" && process.env.GHOSTTY_RESURRECT_LOCKED) {
