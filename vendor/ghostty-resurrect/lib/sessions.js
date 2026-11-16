@@ -110,7 +110,48 @@ function sessionFromFile(tool, file, header = readHeader) {
   return match && UUID.test(match[1]) ? { sessionId: match[1], sessionFile: file, sessionHome: file.slice(0, file.lastIndexOf("/projects/")) || "/" } : null;
 }
 
-function resolveAgent(agent, procs, files, header = readHeader) {
+// ps formats lstart by locale; launchd jobs and interactive shells differ.
+function startTime(pid) {
+  return run("/bin/ps", ["-p", String(pid), "-o", "lstart="], { allowedStatuses: [0, 1], env: { ...process.env, LC_ALL: "C" } }).trim();
+}
+
+// A conversation resumed from another directory keeps writing to its original
+// project folder, whilst the hook reports a path under the current directory.
+function locateClaudeTranscript(session) {
+  if (fs.existsSync(session.sessionFile)) return session;
+  const projects = path.join(session.sessionHome, "projects");
+  let folders;
+  try { folders = fs.readdirSync(projects); } catch (error) { if (error.code === "ENOENT") return session; throw error; }
+  const found = folders.map((folder) => path.join(projects, folder, `${session.sessionId}.jsonl`)).filter((file) => fs.existsSync(file));
+  if (found.length > 1) throw new Error(`Claude conversation ${session.sessionId} has ${found.length} transcripts; previous backup retained`);
+  return found.length ? { ...session, sessionFile: found[0] } : session;
+}
+
+// Claude Code appends to its transcript without holding it open, so lsof cannot
+// see it between writes. A SessionStart hook records the conversation each
+// Claude process is running; the process start time guards against PID reuse.
+function claudeRegistry(dir, procs, started = startTime) {
+  const result = new Map();
+  let names;
+  try { names = fs.readdirSync(dir); } catch (error) { if (error.code === "ENOENT") return result; throw error; }
+  for (const name of names) {
+    const match = name.match(/^(\d+)\.json$/);
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!procs.some((p) => p.pid === pid && p.tool === "claude")) continue;
+    let record;
+    try { record = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")); } catch (_) { continue; }
+    if (record?.pid !== pid || !record.started || record.started !== started(pid)) continue;
+    const reported = sessionFromFile("claude", record.transcriptPath || "");
+    if (!reported || reported.sessionId !== record.sessionId) continue;
+    const session = locateClaudeTranscript(reported);
+    result.set(pid, { ...session, ...(path.isAbsolute(record.cwd || "") && { cwd: record.cwd }),
+      transcriptExists: fs.existsSync(session.sessionFile) });
+  }
+  return result;
+}
+
+function resolveAgent(agent, procs, files, header = readHeader, claude = new Map()) {
   const ids = descendants(agent.pid, procs);
   const paths = new Set([...ids].flatMap((pid) => files.get(pid)?.files || []));
   const sessions = new Map();
@@ -118,13 +159,16 @@ function resolveAgent(agent, procs, files, header = readHeader) {
     const session = sessionFromFile(agent.tool, file, header);
     if (session) sessions.set(session.sessionId, session);
   }
+  const recorded = agent.tool === "claude" && claude.get(agent.pid);
+  // Disagreeing open-file and hook evidence counts as two identities.
+  if (recorded) sessions.set(recorded.sessionId, { ...sessions.get(recorded.sessionId), ...recorded });
   if (sessions.size !== 1) {
     throw new Error(`${agent.tool} PID ${agent.pid}: expected one open main conversation, found ${sessions.size}; previous backup retained`);
   }
   return { ...sessions.values().next().value, tool: agent.tool, processId: agent.pid };
 }
 
-function resolvePane(pane, procs, files, header = readHeader) {
+function resolvePane(pane, procs, files, header = readHeader, claude = new Map()) {
   const foreground = procs.find((p) => p.pid === pane.pid);
   if (!foreground) throw new Error(`Pane ${pane.terminalId}: foreground process disappeared; retry backup`);
   if (`/dev/${foreground.tty}` !== pane.tty) throw new Error(`Pane ${pane.terminalId}: terminal identity changed; retry backup`);
@@ -133,15 +177,19 @@ function resolvePane(pane, procs, files, header = readHeader) {
   const roots = candidates.filter((p) => !candidates.some((other) => other.pid !== p.pid && descendants(other.pid, procs).has(p.pid)));
   if (roots.length > 1) throw new Error(`Pane ${pane.terminalId}: ambiguous agent processes; previous backup retained`);
   if (!roots.length) return { ...pane, tool: "shell" };
-  const session = resolveAgent(roots[0], procs, files, header);
-  return { ...pane, ...session, cwd: session.cwd || files.get(roots[0].pid)?.cwd || pane.cwd };
+  const { transcriptExists, ...session } = resolveAgent(roots[0], procs, files, header, claude);
+  const cwd = session.cwd || files.get(roots[0].pid)?.cwd || pane.cwd;
+  // A brand-new Claude conversation has no transcript until its first message,
+  // so there is nothing to resume yet; reopen it as a shell in that directory.
+  if (transcriptExists === false) return { ...pane, tool: "shell", cwd };
+  return { ...pane, ...session, cwd };
 }
 
-function inspectProcesses(procs = processes()) {
+function inspectProcesses(procs = processes(), claudeDir = null) {
   const ids = new Set();
   for (const p of procs) if (p.tool) for (const id of descendants(p.pid, procs)) ids.add(id);
-  return { procs, files: openFiles([...ids]) };
+  return { procs, files: openFiles([...ids]), claude: claudeDir ? claudeRegistry(claudeDir, procs) : new Map() };
 }
 
 module.exports = { UUID, run, parseProcesses, processes, descendants, parseOpenFiles,
-  openFiles, readHeader, sessionFromFile, resolveAgent, resolvePane, inspectProcesses };
+  openFiles, readHeader, sessionFromFile, startTime, claudeRegistry, resolveAgent, resolvePane, inspectProcesses };

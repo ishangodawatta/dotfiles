@@ -41,6 +41,17 @@ a reminder when recovery is pending. Recovery is started explicitly; automatic
 backups start at login. If macOS requests Automation access to Ghostty, allow it
 for this recovery workflow and check `ghostty-resurrect status` afterwards.
 
+Claude Code does not keep its transcript open, so a `SessionStart` hook in the
+shared vault `settings.json` runs `ghostty-resurrect claude-hook` to record which
+conversation each Claude process is running. The hook command is a no-op on
+hosts without `~/.local/bin/ghostty-resurrect`. Claude sessions started before
+the hook was installed are not recorded and block automatic backups until they
+are exited and resumed once.
+
+If captures fail with `AppleEvent handler failed (-10000)`, the running Ghostty
+predates its installed update and lacks the `pid`/`tty` scripting properties;
+quit and reopen Ghostty after taking note of open conversations.
+
 The patched dependency is vendored in
 [`vendor/ghostty-resurrect`](vendor/ghostty-resurrect/README.md), including its MIT
 licence and tests, so another machine receives the tested implementation without

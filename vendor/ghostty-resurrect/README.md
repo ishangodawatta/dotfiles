@@ -20,6 +20,8 @@ ghostty-resurrect status                 # check the last backup and any recover
 ghostty-resurrect restore --missing      # reopen saved conversations that are not running
 ```
 
+Register `ghostty-resurrect claude-hook` as a Claude Code `SessionStart` hook (all sources) so Claude conversations can be identified; see below.
+
 Other commands are `show [name]`, `list`, `backup [name]`, `restore [name]` and `restore [name] --dry-run`. An ordinary restore refuses to duplicate a live conversation. The missing-only option also skips saved shell panes whose original terminal still exists.
 
 An explicit `backup` accepts the current layout as the new checkpoint, including intentionally closed panes. Run it when you deliberately want to discard an older recovery layout. Named backups remain until you remove them.
@@ -28,7 +30,11 @@ An explicit `backup` accepts the current layout as the new checkpoint, including
 
 Ghostty supplies each pane's foreground PID and TTY. The process tree handles launcher wrappers and app-server children. An agent's open main transcript supplies the exact conversation ID; Codex sub-agent transcripts are excluded. Resumed and forked main conversations can be older than the running process. Several conversations can share a directory or title without being confused.
 
-Codex restores into the project directory recorded in its transcript, which can differ from a stale shell-reported directory. Custom session stores are retained. Claude requires an open main transcript; no timestamp or title fallback is used. A new empty agent, missing transcript, process race or ambiguous identity makes the capture fail and preserves the previous backup.
+Codex restores into the project directory recorded in its transcript, which can differ from a stale shell-reported directory. Custom session stores are retained.
+
+Claude Code appends to its transcript without holding it open, so lsof rarely sees it. The `claude-hook` command reads the `SessionStart` hook JSON on stdin, finds the nearest Claude ancestor process and records its PID, start time, conversation ID, transcript path and directory in `claude/<pid>.json` within the backup store. It prints nothing, because Claude adds hook output to the conversation, and always exits 0. Capture accepts a record only while that PID is a running Claude process with the same start time, read with the C locale because launchd and interactive shells format `ps` times differently. Records for exited processes are pruned on the next hook run. A conversation resumed from another directory keeps writing to its original project folder although the hook reports the current one, so capture locates the transcript by conversation ID and rejects duplicates. A Claude conversation with no transcript yet has nothing to resume and is saved as a shell in its directory. Claude sessions started before the hook was installed have no record and block automatic capture until resumed once.
+
+No timestamp or title fallback is used. A missing record or transcript evidence, disagreeing open-file and hook evidence, a process race or an ambiguous identity makes the capture fail and preserves the previous backup.
 
 A successful restore verifies that the saved conversation IDs are open again. If startup is incomplete, it reports that fact and keeps the previous checkpoint protected; fix any prompts in the new panes and retry `restore --missing`.
 
@@ -52,7 +58,7 @@ Restoration reopens conversations and directories. It does not preserve running 
 
 Split panes are recreated as a left-to-right chain; nested geometry and window position/size are not preserved. Selected tabs are restored. Ghostty's own window-save-state can create additional empty windows alongside restored ones; the dotfiles setup disables that overlapping restoration.
 
-Codex recovery was checked against live sessions and a stopped disposable conversation. Claude matching is covered by isolated tests, but has not been verified against a live Claude session on this Mac.
+Codex recovery was checked against live sessions and a stopped disposable conversation. Claude capture through the hook was verified against two live Claude Code 2.1.323 sessions, including one resumed from a different directory; a live Claude restore has not yet been exercised.
 
 ## Validation
 
@@ -60,7 +66,7 @@ Codex recovery was checked against live sessions and a stopped disposable conver
 npm test
 ```
 
-The dependency-free Node tests cover native binaries, launcher trees, multiple sessions in one directory, old resumed sessions, sub-agents, uncertain identities, interrupted writes, private file modes, shutdown transitions, new boots, incomplete restores and duplicate prevention. Fixtures use temporary directories and are permanently removed after each test.
+The dependency-free Node tests cover native binaries, launcher trees, multiple sessions in one directory, old resumed sessions, sub-agents, uncertain identities, Claude hook records (PID reuse, resumed transcripts, empty conversations, locale-independent start times), interrupted writes, private file modes, shutdown transitions, new boots, incomplete restores and duplicate prevention. Fixtures use temporary directories and are permanently removed after each test.
 
 ## Licence
 
