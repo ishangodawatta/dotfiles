@@ -58,7 +58,7 @@ Restoration reopens conversations and directories. It does not preserve running 
 
 Split panes are recreated as a left-to-right chain; nested geometry and window position/size are not preserved. Selected tabs are restored. Ghostty's own window-save-state can create additional empty windows alongside restored ones; the dotfiles setup disables that overlapping restoration.
 
-Codex recovery was checked against live sessions and a stopped disposable conversation. Claude capture through the hook was verified against two live Claude Code 2.1.323 sessions, including one resumed from a different directory; a live Claude restore has not yet been exercised.
+Codex recovery was checked against live sessions and a stopped disposable conversation. Claude capture through the hook was verified against two live Claude Code 2.1.323 sessions, including one resumed from a different directory. A live restore of a closed disposable Claude conversation reopened it with `claude --resume` and verified it alongside two running conversations.
 
 ## Validation
 
