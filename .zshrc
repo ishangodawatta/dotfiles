@@ -78,3 +78,6 @@ alias ghostty-restore='ghostty-resurrect restore --missing'
 if [[ "${TERM_PROGRAM:-}" == ghostty && -x "$HOME/.local/bin/ghostty-resurrect" ]]; then
   "$HOME/.local/bin/ghostty-resurrect" status --brief
 fi
+
+# Rust
+[[ -d /opt/homebrew/opt/rustup/bin ]] && export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
