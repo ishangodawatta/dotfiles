@@ -28,8 +28,24 @@ function parseProcesses(output) {
   });
 }
 
+// `claude attach <id>` only views a background session hosted by the Claude
+// daemon; the conversation lives in another process and does not survive a
+// restart. The command name cannot show this, so read the arguments too.
+function markAttachClients(procs, output) {
+  const attached = new Set();
+  for (const line of output.split("\n")) {
+    const match = line.match(/^\s*(\d+)\s+(.*)$/);
+    if (match && /(?:^|\/)claude\s+attach(?:\s|$)/.test(match[2])) attached.add(Number(match[1]));
+  }
+  return procs.map((p) => (p.tool === "claude" && attached.has(p.pid) ? { ...p, attachClient: true } : p));
+}
+
 function processes() {
-  return parseProcesses(run("/bin/ps", ["-axww", "-o", "pid=,ppid=,pgid=,tty=,comm="]));
+  const procs = parseProcesses(run("/bin/ps", ["-axww", "-o", "pid=,ppid=,pgid=,tty=,comm="]));
+  const claude = procs.filter((p) => p.tool === "claude").map((p) => p.pid);
+  if (!claude.length) return procs;
+  // ps exits 1 when a listed process has already exited.
+  return markAttachClients(procs, run("/bin/ps", ["-ww", "-o", "pid=,args=", "-p", claude.join(",")], { allowedStatuses: [0, 1] }));
 }
 
 function descendants(pid, procs) {
@@ -177,6 +193,7 @@ function resolvePane(pane, procs, files, header = readHeader, claude = new Map()
   const roots = candidates.filter((p) => !candidates.some((other) => other.pid !== p.pid && descendants(other.pid, procs).has(p.pid)));
   if (roots.length > 1) throw new Error(`Pane ${pane.terminalId}: ambiguous agent processes; previous backup retained`);
   if (!roots.length) return { ...pane, tool: "shell" };
+  if (roots[0].attachClient) return { ...pane, tool: "shell", cwd: files.get(roots[0].pid)?.cwd || pane.cwd };
   const { transcriptExists, ...session } = resolveAgent(roots[0], procs, files, header, claude);
   const cwd = session.cwd || files.get(roots[0].pid)?.cwd || pane.cwd;
   // A brand-new Claude conversation has no transcript until its first message,
@@ -191,5 +208,5 @@ function inspectProcesses(procs = processes(), claudeDir = null) {
   return { procs, files: openFiles([...ids]), claude: claudeDir ? claudeRegistry(claudeDir, procs) : new Map() };
 }
 
-module.exports = { UUID, run, parseProcesses, processes, descendants, parseOpenFiles,
+module.exports = { UUID, run, parseProcesses, markAttachClients, processes, descendants, parseOpenFiles,
   openFiles, readHeader, sessionFromFile, startTime, claudeRegistry, resolveAgent, resolvePane, inspectProcesses };

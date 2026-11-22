@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { parseProcesses, parseOpenFiles, readHeader, sessionFromFile, startTime, claudeRegistry, resolvePane } = require("../lib/sessions");
+const { parseProcesses, markAttachClients, parseOpenFiles, readHeader, sessionFromFile, startTime, claudeRegistry, resolvePane } = require("../lib/sessions");
 const { resumeCmd, buildRestoreScript, activeSessionIds } = require("../bin/ghostty-resurrect");
 
 const idA = "01234567-1111-4222-8333-123456789abc";
@@ -57,6 +57,20 @@ test("rejects process races and terminal reuse", () => {
 test("a background agent does not turn a foreground shell into an agent pane", () => {
   const procs = [agent(10, "ttys001", { tool: null }), agent(11, "ttys001", { ppid: 10 })];
   assert.equal(resolvePane(pane(), procs, new Map(), header).tool, "shell");
+});
+
+test("recognises Claude attach clients only from their own arguments", () => {
+  const procs = parseProcesses("10 1 10 ttys001 /Users/test/.local/bin/claude\n11 1 11 ttys002 claude\n12 1 12 ttys003 /Applications/Some App.app/bin/claude\n13 1 13 ttys004 codex");
+  const args = "10 /Users/test/.local/bin/claude attach 7af325fd\n11 claude --resume attach\n12 /Applications/Some App.app/bin/claude attach\n13 codex attach";
+  assert.deepEqual(markAttachClients(procs, args).map((p) => Boolean(p.attachClient)), [true, false, true, false]);
+});
+
+test("a Claude attach client is restored as a shell instead of blocking the backup", () => {
+  const procs = [agent(10, "ttys001", { tool: "claude", attachClient: true })];
+  const result = resolvePane(pane(), procs, new Map([[10, { files: [], cwd: "/attach-cwd" }]]), header);
+  assert.equal(result.tool, "shell");
+  assert.equal(result.cwd, "/attach-cwd");
+  assert.equal(resolvePane(pane(), procs, new Map(), header).cwd, "/stale-shell-cwd");
 });
 
 test("parses NUL-delimited lsof paths without losing spaces or embedded newlines", () => {
