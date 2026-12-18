@@ -129,6 +129,27 @@ Limits:
 
 Run the tests with `./git-hooks/test-hooks.sh`.
 
+## Agent Stop hook
+
+`agent-hooks/stop-check` runs when a Claude Code or Codex agent finishes a
+turn. If the session left loose ends, it blocks the stop once and lists them so
+the agent finishes or explains them:
+
+- files the agent edited this session that are still uncommitted;
+- commits made this session that are not pushed;
+- new files in `~/Downloads` since the session started whose name appears in
+  the session.
+
+Other people's changes and your own downloads are not reported. Each item is
+reported once per session, the hook never blocks twice in a row, and any error
+lets the agent stop. Switches: `AGENT_STOP_CHECK_DISABLE=1`,
+`AGENT_STOP_CHECK_DOWNLOADS=0`.
+
+Claude Code calls it from the shared vault `settings.json` (a no-op until
+dotfiles is cloned at `~/src/dotfiles`). For Codex, add the same command as a
+`Stop` hook in `~/.codex/hooks.json`; Codex asks to trust changed hooks on the
+next run. Tests: `python3 agent-hooks/test_stop_check.py`.
+
 ## AI tooling (Claude Code, OpenAI Codex)
 
 Both Claude Code and Codex CLI are configured via an Obsidian vault at `~/src/obsidian/projects/agents/`. The setup scripts symlink the vault contents into `~/.claude/`, `~/.codex/`, and `~/.agents/` so all AI config (instructions, settings, skills, per-project memory) lives in one private location instead of being committed to this repo.

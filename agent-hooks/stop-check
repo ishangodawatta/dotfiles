@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Stop hook: before an agent finishes a turn, list the session's own loose ends.
+
+Wired as a Stop hook for Claude Code (shared settings.json) and Codex
+(~/.codex/hooks.json). Reads the hook JSON on stdin and, if this session left
+any of the following, blocks the stop once with a list for the agent to act on
+or explain:
+
+- files the agent edited this session that are still uncommitted;
+- commits made this session that are not pushed;
+- new files in ~/Downloads since the session started whose name appears in
+  the session (downloaded or discussed by it), so the user's own downloads
+  are left alone.
+
+Changes the session did not make (another session's or the user's) are not
+reported. Each item is reported once per session, and the hook never blocks
+twice in a row (stop_hook_active). Any error lets the agent stop: this hook
+must never trap a session.
+
+Environment:
+  AGENT_STOP_CHECK_DISABLE=1      turn the hook off
+  AGENT_STOP_CHECK_DOWNLOADS=0    skip the Downloads check
+  AGENT_STOP_CHECK_DOWNLOADS_DIR  folder to check (default ~/Downloads)
+  AGENT_STOP_CHECK_STATE_DIR      state folder (default ~/.local/state/agent-stop-check)
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+GIT_TIMEOUT = 3
+STATE_MAX_AGE_DAYS = 14
+EDIT_KEYS = ("file_path", "notebook_path", "path")
+PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Add|Update) File: (.+)$", re.M)
+PARTIAL_DOWNLOAD = (".crdownload", ".download", ".part", ".tmp")
+
+
+def git(repo, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    out = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True, text=True, timeout=GIT_TIMEOUT, env=env,
+    )
+    return out.stdout if out.returncode == 0 else None
+
+
+def parse_time(value):
+    if isinstance(value, (int, float)):
+        return float(value) / (1000 if value > 1e12 else 1)
+    if isinstance(value, str):
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def walk_strings(obj, found):
+    """Collect edited-file paths from tool inputs in any nesting."""
+    if isinstance(obj, dict):
+        name = str(obj.get("name", ""))
+        args = obj.get("input", obj.get("arguments"))
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {"_raw": args}
+        if isinstance(args, dict) and re.search(r"edit|write|patch|notebook", name, re.I):
+            for key in EDIT_KEYS:
+                if isinstance(args.get(key), str):
+                    found.add(args[key])
+        if isinstance(args, dict) and args is not obj.get("input"):
+            walk_strings(args, found)  # decoded JSON arguments (Codex)
+        for value in obj.values():
+            walk_strings(value, found)
+    elif isinstance(obj, list):
+        for value in obj:
+            walk_strings(value, found)
+    elif isinstance(obj, str) and "*** " in obj:
+        found.update(m.strip() for m in PATCH_FILE_RE.findall(obj))
+
+
+def read_transcript(path):
+    """Return (start time, cwd values, edited paths, raw transcript text)."""
+    start, cwds, edited = None, set(), set()
+    with open(path, errors="ignore") as fh:
+        raw = fh.read()
+    for line in raw.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if start is None:
+            start = parse_time(entry.get("timestamp"))
+        payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+        for holder in (entry, payload):
+            if isinstance(holder.get("cwd"), str):
+                cwds.add(holder["cwd"])
+        walk_strings(entry.get("message", payload), edited)
+    return start, cwds, edited, raw
+
+
+def repo_root(path):
+    p = Path(path)
+    d = p if p.is_dir() else p.parent
+    while not d.exists() and d != d.parent:
+        d = d.parent
+    out = git(d, "rev-parse", "--show-toplevel")
+    return Path(out.strip()) if out else None
+
+
+def loose_ends(start, cwds, edited, base_cwd):
+    items = []
+    repos = {}
+    for f in edited:
+        full = Path(f) if os.path.isabs(f) else Path(base_cwd, f)
+        root = repo_root(full)
+        if root:
+            repos.setdefault(root, set()).add(full.resolve() if full.exists() else full)
+    for c in cwds | {base_cwd}:
+        root = repo_root(c)
+        if root:
+            repos.setdefault(root, set())
+
+    for root, files in sorted(repos.items()):
+        status = git(root, "status", "--porcelain", "-z", "--untracked-files=all")
+        if status and files:
+            dirty = set()
+            for rec in status.split("\0"):
+                if len(rec) > 3:
+                    dirty.add((root / rec[3:]).resolve())
+            for f in sorted(files):
+                if Path(f).resolve() in dirty:
+                    items.append(f"uncommitted: {f}")
+        branch = (git(root, "rev-parse", "--abbrev-ref", "HEAD") or "").strip()
+        if not branch or branch == "HEAD" or start is None:
+            continue
+        upstream = git(root, "rev-parse", "--abbrev-ref", "@{upstream}")
+        rng = "@{upstream}..HEAD" if upstream else "HEAD"
+        limit = [] if upstream else ["--not", "--remotes"]
+        log = git(root, "log", rng, *limit, "--format=%h %ct %s", "-n", "50") or ""
+        for row in log.splitlines():
+            parts = row.split(" ", 2)
+            if len(parts) == 3 and parts[1].isdigit() and int(parts[1]) >= start - 60:
+                where = f"not on {upstream.strip()}" if upstream else "branch has no upstream"
+                items.append(f"unpushed ({where}): {root.name} {parts[0]} {parts[2]}")
+    return items
+
+
+def new_downloads(start, raw):
+    if start is None or os.environ.get("AGENT_STOP_CHECK_DOWNLOADS") == "0":
+        return []
+    folder = Path(os.environ.get("AGENT_STOP_CHECK_DOWNLOADS_DIR", Path.home() / "Downloads"))
+    items = []
+    try:
+        for entry in os.scandir(folder):
+            if entry.name.startswith(".") or entry.name.endswith(PARTIAL_DOWNLOAD):
+                continue
+            st = entry.stat(follow_symlinks=False)
+            born = getattr(st, "st_birthtime", st.st_mtime)
+            if born >= start and (entry.name in raw or json.dumps(entry.name)[1:-1] in raw):
+                items.append(f"new in {folder}: {entry.name}")
+    except OSError:
+        return []
+    return sorted(items)
+
+
+def main():
+    if os.environ.get("AGENT_STOP_CHECK_DISABLE") == "1":
+        return
+    data = json.load(sys.stdin)
+    if data.get("stop_hook_active"):
+        return
+    transcript = data.get("transcript_path")
+    session = str(data.get("session_id") or "")
+    base_cwd = data.get("cwd") or os.getcwd()
+    if not transcript or not session or not os.path.isfile(transcript):
+        return
+
+    start, cwds, edited, raw = read_transcript(transcript)
+    if start is None:
+        st = os.stat(transcript)
+        start = getattr(st, "st_birthtime", None)
+
+    items = loose_ends(start, cwds, edited, base_cwd) + new_downloads(start, raw)
+    if not items:
+        return
+
+    state_dir = Path(os.environ.get(
+        "AGENT_STOP_CHECK_STATE_DIR", Path.home() / ".local/state/agent-stop-check"))
+    state_dir.mkdir(parents=True, exist_ok=True)
+    cutoff = time.time() - STATE_MAX_AGE_DAYS * 86400
+    for old in state_dir.glob("*.json"):
+        if old.stat().st_mtime < cutoff:
+            old.unlink(missing_ok=True)
+    state_file = state_dir / (re.sub(r"[^A-Za-z0-9_.-]", "_", session) + ".json")
+    seen = set(json.loads(state_file.read_text())) if state_file.exists() else set()
+    fresh = [i for i in items if i not in seen]
+    state_file.write_text(json.dumps(sorted(seen | set(items))))
+    if not fresh:
+        return
+
+    reason = (
+        "Before finishing, deal with these loose ends from this session, or say "
+        "briefly why you are leaving them (for example, waiting on the user). "
+        "Only commit your own changes. Each item is reported once.\n- "
+        + "\n- ".join(fresh)
+    )
+    print(json.dumps({"decision": "block", "reason": reason}))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:  # noqa: BLE001 - a broken hook must never trap a session
+        pass
+    sys.exit(0)
