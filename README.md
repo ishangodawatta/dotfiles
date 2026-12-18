@@ -79,6 +79,20 @@ To stop scheduling backups, run
 `window-save-state = always` in the Ghostty config if returning to native layout
 restoration. Existing local snapshots are left available.
 
+## Vault auto-push on macOS
+
+`vault-autopush.sh` commits and pushes the Obsidian vault (`~/src/obsidian`)
+every 15 minutes and at login, so other machines see new notes without a manual
+commit. The XPS reads the pushed vault for the chears-agent context copy.
+Install or reinstall with `./setup-vault-autopush.sh`; the template is
+[`launchagents/local.vault-autopush.plist`](launchagents/local.vault-autopush.plist).
+
+- It rebases onto other machines' pushes and never force-pushes.
+- On a conflict, or while a merge or rebase is in progress, it stops and keeps
+  the local commit; resolve by hand and the next run continues.
+- iCloud placeholders (`*.icloud`) are never committed.
+- Log: `~/Library/Logs/vault-autopush.log` (trimmed to the last 500 lines).
+
 ## AI tooling (Claude Code, OpenAI Codex)
 
 Both Claude Code and Codex CLI are configured via an Obsidian vault at `~/src/obsidian/projects/agents/`. The setup scripts symlink the vault contents into `~/.claude/`, `~/.codex/`, and `~/.agents/` so all AI config (instructions, settings, skills, per-project memory) lives in one private location instead of being committed to this repo.
