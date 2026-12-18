@@ -1,8 +1,9 @@
 #!/bin/bash
 # Symlink wiring for dotfiles and agent config.
 #
-# Two ways to use it:
+# Ways to use it:
 #   ./setup-symlinks.sh          run standalone to (re)create every symlink
+#   ./setup-symlinks.sh --agent-mail  refresh only the shared Agent Mail files
 #   source setup-symlinks.sh     from setup-macos.sh / setup-debian.sh
 #
 # Both setup scripts previously carried byte-identical copies of the
@@ -96,6 +97,16 @@ link_config_dirs() {
   if [[ -f "$SCRIPT_DIR/.config/starship.toml" ]]; then
     link_file "$SCRIPT_DIR/.config/starship.toml" "$HOME/.config/starship.toml"
   fi
+  link_agent_mail_config
+}
+
+link_agent_mail_config() {
+  local config_dir="${1:-$HOME/.config/mcp-agent-mail}"
+  # Link individual shared files; credentials and service paths stay local.
+  (umask 077; mkdir -p "$config_dir")
+  chmod 700 "$config_dir"
+  link_file "$SCRIPT_DIR/agent-mail/README.md" "$config_dir/README.md"
+  link_file "$SCRIPT_DIR/agent-mail/http-headers.sh" "$config_dir/http-headers.sh"
 }
 
 link_ghostty_recovery() {
@@ -200,6 +211,13 @@ _symlinks_standalone_defaults() {
 
 _symlinks_standalone_main() {
   _symlinks_standalone_defaults
+  if [[ "${1:-}" == --agent-mail && "$#" == 1 ]]; then
+    link_agent_mail_config
+    return
+  elif [[ "$#" != 0 ]]; then
+    echo "Usage: $0 [--agent-mail]" >&2
+    return 2
+  fi
   echo "Linking dotfiles from $SCRIPT_DIR"
   link_shell_files
   link_config_dirs

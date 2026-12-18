@@ -1776,7 +1776,12 @@ if [[ "$INSTALL_AGENT_MAIL" == true ]]; then
         echo "Keeping existing $AGENT_MAIL_CONFIG/environment.sh and its token"
       fi
       chmod 600 "$AGENT_MAIL_CONFIG/environment.sh"
-      install -m 0700 "$AGENT_MAIL_SRC/agent-mail/http-headers.sh" "$AGENT_MAIL_CONFIG/http-headers.sh"
+      # Also needed when installation was selected without general linking.
+      (
+        SCRIPT_DIR="$AGENT_MAIL_SRC"
+        source "$SCRIPT_DIR/setup-symlinks.sh"
+        link_agent_mail_config
+      )
 
       mkdir -p "$HOME/Library/LaunchAgents"
       launchctl bootout "gui/$(id -u)" "$AGENT_MAIL_PLIST" 2>/dev/null || true

@@ -139,6 +139,12 @@ All three scripts can register Todoist's hosted MCP server (`https://ai.todoist.
 
 The macOS script can install [MCP Agent Mail](https://github.com/Dicklesworthstone/mcp_agent_mail_rust), a local coordination server for coding agents, on `127.0.0.1:8765`. It downloads a pinned release and verifies its minisign-signed checksums itself rather than running the upstream installer, which fails on macOS and rewrites every agent config it finds. Each machine gets its own bearer token in `~/.config/mcp-agent-mail/environment.sh` (mode `0600`, generated from [`agent-mail/environment.sh.in`](agent-mail/environment.sh.in)). The `com.agent-mail` LaunchAgent and [`agent-mail/http-headers.sh`](agent-mail/http-headers.sh) read the token from that file, so neither this repo nor the vault holds it: Claude Code is registered with the helper as its `headersHelper`, and the vault-shared Codex config points `http_headers_helper` at the same script through `$HOME`. Each machine runs a separate mailbox.
 
+The shared [Agent Mail guide](agent-mail/README.md) and authentication helper are
+linked into `~/.config/mcp-agent-mail/` by `setup-symlinks.sh`, including on
+machines where the service is already installed. After pulling dotfiles, run
+`./setup-symlinks.sh --agent-mail` to refresh just those files. The local
+`environment.sh`, service launcher and mailbox data are left in place.
+
 ### Bootstrap on a new machine
 
 ```
