@@ -66,7 +66,9 @@ a project checkout.
 
 Since 18 December 2026 the XPS (`xps-9530`, Tailscale name `hub`) hosts the
 shared mailbox, because it is always on. Its agents use their local endpoint
-unchanged. The Mac reaches it as a client:
+unchanged. Only the personal Mac (`ishan-mbp-14`) reaches it, as a client.
+The work Mac is not connected and keeps its own local mailbox; it shares
+only the vault and dotfiles with the personal machines. On the personal Mac:
 
 - LaunchAgent `com.agent-mail.xps-tunnel`, from the tracked
   `launchagents/com.agent-mail.xps-tunnel.plist`, runs `ssh -N -L
@@ -87,12 +89,13 @@ unchanged. The Mac reaches it as a client:
   requests arrive from loopback, so enabling it would bypass the token.
 - `setup-macos.sh` installs the tunnel and registers this entry when
   `remote-token` exists; it leaves an existing `agent_mail` entry unchanged.
-  Codex still uses the Mac's local service.
+  Codex keeps the local service on every Mac, because its configuration is
+  the vault-shared `codex-config.toml`, also used by the work Mac.
 - Project keys are paths on the host, for example
   `/home/<user>/src/<project>`. File reservations refer to the host's
   files only.
-- The Mac's own service keeps its earlier registrations but is no longer the
-  shared mailbox.
+- The personal Mac's own service keeps its earlier registrations but is no
+  longer the shared mailbox.
 
 ### Devices
 
