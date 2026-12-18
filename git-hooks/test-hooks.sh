@@ -51,35 +51,10 @@ check "subject over 50 chars" fail commit "docs: This subject line is far too lo
 check "subject exactly 50 chars" ok commit "docs: Subject that is exactly fifty characters ok."
 check "merge subject exempt" ok commit "Merge branch 'topic'"
 check "fixup subject exempt" ok commit "fixup! fix: Handle empty trace"
-check "AI co-author trailer" fail commit "fix: Thing" -m "Co-Authored-By: Claude <noreply@anthropic.com>"
-check "human co-author trailer" ok commit "fix: Thing" -m "Co-Authored-By: Sam <sam@example.invalid>"
-check "generated-with line" fail commit "fix: Thing" -m "Generated with Claude Code"
 git config hooks.conventional false
 check "prefix opt-out" ok commit "Update readme"
-check "attribution still checked when opted out" fail commit "Update" -m "Co-authored-by: GitHub Copilot <x@example.invalid>"
 git config hooks.global false
-check "all global checks off" ok commit "Update" -m "Co-authored-by: Codex <x@example.invalid>"
-
-# --- pre-commit
-new_repo
-commit "chore: Initial file" >/dev/null 2>&1
-mkdir -p .claude sub
-echo x >CLAUDE.md
-check "new CLAUDE.md blocked" fail sh -c 'git add CLAUDE.md && git commit -q -m "chore: Add notes"'
-git reset -q
-echo x >.claude/settings.json
-check "new .claude/ file blocked" fail sh -c 'git add .claude && git commit -q -m "chore: Add settings"'
-git reset -q
-echo x >sub/CLAUDE.md
-check "nested CLAUDE.md blocked" fail sh -c 'git add sub && git commit -q -m "chore: Add notes"'
-git reset -q
-echo x >AGENTS.md
-check "AGENTS.md allowed" ok sh -c 'git add AGENTS.md && git commit -q -m "docs: Add agent notes"'
-git config hooks.allowAgentFiles true
-check "agent files allowed when opted in" ok sh -c 'git add CLAUDE.md && git commit -q -m "docs: Add notes"'
-git config --unset hooks.allowAgentFiles
-echo y >>CLAUDE.md
-check "already tracked CLAUDE.md can change" ok sh -c 'git add CLAUDE.md && git commit -q -m "docs: Update notes"'
+check "all global checks off" ok commit "update stuff that is far too long for the subject limit"
 
 # --- hand-over to the repository's own hooks
 new_repo

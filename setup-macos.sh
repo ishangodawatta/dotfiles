@@ -43,7 +43,7 @@ git_global_excludes_needs_setup() {
   fi
 
   local entry
-  for entry in "CLAUDE.md" ".DS_Store" ".env" ".zvec-grep/"; do
+  for entry in ".DS_Store" ".env" ".zvec-grep/"; do
     if ! grep -Fxq "$entry" "$excludes_file"; then
       return 0
     fi
@@ -74,7 +74,7 @@ configure_git_global_excludes() {
   touch "$excludes_file"
 
   local entry
-  for entry in "CLAUDE.md" ".DS_Store" ".env" ".zvec-grep/"; do
+  for entry in ".DS_Store" ".env" ".zvec-grep/"; do
     grep -Fxq "$entry" "$excludes_file" || printf '\n%s\n' "$entry" >>"$excludes_file"
   done
 
@@ -212,14 +212,14 @@ if [[ "$INSTALL_HOMEBREW" == true ]] || command -v brew &>/dev/null; then
   if command -v git &>/dev/null; then
     echo "✅ Git already installed"
     if git_global_excludes_needs_setup; then
-      if prompt_yes_no "Configure Git global excludes for CLAUDE.md, .DS_Store, .env, and .zvec-grep/?"; then
+      if prompt_yes_no "Configure Git global excludes for .DS_Store, .env, and .zvec-grep/?"; then
         CONFIGURE_GLOBAL_GIT_EXCLUDES=true
       fi
     else
-      echo "Git global excludes already cover CLAUDE.md, .DS_Store, .env, and .zvec-grep/"
+      echo "Git global excludes already cover .DS_Store, .env, and .zvec-grep/"
     fi
     if git_global_hooks_needs_setup; then
-      if prompt_yes_no "Use the shared Git hooks (commit message, agent-file and secret checks) for all repositories?"; then
+      if prompt_yes_no "Use the shared Git hooks (commit message and secret checks) for all repositories?"; then
         CONFIGURE_GLOBAL_GIT_HOOKS=true
       fi
     fi

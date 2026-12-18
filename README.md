@@ -101,12 +101,12 @@ Install or reinstall with `./setup-vault-autopush.sh`; the template is
 commits from any agent and from you.
 
 - `commit-msg`: Conventional Commit prefix (`feat`, `fix`, `chore`, `refactor`,
-  `docs`, `style`, `test`, `perf`, `build`, `ci`), subject of 50 characters or
-  fewer, and no AI attribution lines. Merge, revert and fixup subjects are exempt.
-- `pre-commit`: blocks newly added agent-specific files (`CLAUDE.md`,
-  `.claude/`, `.codex/`, `.cursor/`, `.windsurf/`) and runs `gitleaks` on the
-  staged changes when it is installed. Files a repository already tracks can
-  still change.
+  `docs`, `style`, `test`, `perf`, `build`, `ci`) and a subject of 50 characters
+  or fewer. Merge, revert and fixup subjects are exempt.
+- `pre-commit`: runs `gitleaks` on the staged changes when it is installed.
+
+AI attribution is turned off in the agents' own settings (`attribution` in the
+shared Claude Code settings), not by a hook.
 
 Every hook name is a link to `git-hooks/_dispatch`, which runs the global check
 and then the repository's own hook in `.git/hooks/` (Git LFS, the pre-commit
@@ -114,9 +114,8 @@ framework), because setting `core.hooksPath` otherwise stops those running.
 
 Per-repository switches:
 
-- `git config hooks.conventional false`: skip the prefix and length check
-  (attribution is still checked), for repositories with another convention.
-- `git config hooks.allowAgentFiles true`: allow agent-specific files.
+- `git config hooks.conventional false`: skip the prefix and length check,
+  for repositories with another convention.
 - `git config hooks.global false`: skip all global checks; the repository's
   own hooks still run.
 

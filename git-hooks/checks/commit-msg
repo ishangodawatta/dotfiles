@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # Global commit message check.
 #
-# - Subject uses a Conventional Commit prefix and is at most 50 characters.
-#   Merge, revert and fixup/squash/amend subjects are exempt.
-#   Opt a repository out with: git config hooks.conventional false
-# - No AI attribution (Co-Authored-By or "Generated with" lines naming an
-#   AI tool). This applies even where the prefix check is off.
+# Subject uses a Conventional Commit prefix and is at most 50 characters.
+# Merge, revert and fixup/squash/amend subjects are exempt.
+# Opt a repository out with: git config hooks.conventional false
+# (AI attribution is turned off in the agents' own settings instead.)
 
 set -u
 export LC_ALL="${LC_ALL:-en_GB.UTF-8}"
@@ -34,11 +33,6 @@ if [ "$(git config --bool hooks.conventional 2>/dev/null)" != "false" ]; then
             fi
             ;;
     esac
-fi
-
-ai_re='(claude|anthropic|codex|openai|chatgpt|copilot|cursor|gemini|aider)'
-if printf '%s\n' "$body" | grep -Eiq "^co-authored-by:.*${ai_re}|generated (with|by) .*${ai_re}"; then
-    err "remove the AI attribution line (Co-Authored-By / Generated with)"
 fi
 
 if [ "$fail" -ne 0 ]; then
