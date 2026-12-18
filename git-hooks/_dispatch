@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Global Git hook dispatcher, enabled with
+#   git config --global core.hooksPath ~/src/dotfiles/git-hooks
+#
+# Every hook name in this folder is a symlink to this script. It runs the
+# global check for that hook (checks/<name>), if there is one, and then hands
+# over to the repository's own hook in .git/hooks/<name>, so per-repository
+# hooks (Git LFS, the pre-commit framework) keep working. Setting
+# core.hooksPath otherwise stops Git from running them.
+#
+# Opt a repository out of every global check with
+#   git config hooks.global false
+# The repository's own hooks still run.
+
+set -u
+
+name=$(basename "$0")
+here=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+
+if [ "$(git config --bool hooks.global 2>/dev/null)" != "false" ] &&
+    [ -x "$here/checks/$name" ]; then
+    "$here/checks/$name" "$@" || exit $?
+fi
+
+# Hand over to the repository's own hook. Worktrees share the common dir's hooks.
+common_dir=$(git rev-parse --git-common-dir 2>/dev/null) || exit 0
+local_hook="$common_dir/hooks/$name"
+if [ -x "$local_hook" ] && [ "$(readlink -f "$local_hook")" != "$(readlink -f "$0")" ]; then
+    exec "$local_hook" "$@"
+fi
+exit 0

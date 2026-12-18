@@ -82,6 +82,33 @@ configure_git_global_excludes() {
   echo "Configured Git global excludes: $excludes_file"
 }
 
+git_global_hooks_dir() {
+  echo "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/git-hooks"
+}
+
+git_global_hooks_needs_setup() {
+  command -v git &>/dev/null || return 1
+  [[ "$(git config --global --get core.hooksPath 2>/dev/null || true)" != "$(git_global_hooks_dir)" ]]
+}
+
+configure_git_global_hooks() {
+  if ! command -v git &>/dev/null; then
+    echo "Skipping shared Git hooks because Git is not installed"
+    return
+  fi
+
+  local hooks_dir current
+  hooks_dir=$(git_global_hooks_dir)
+  current=$(git config --global --get core.hooksPath 2>/dev/null || true)
+  if [[ -n "$current" && "$current" != "$hooks_dir" ]]; then
+    echo "Skipping shared Git hooks: core.hooksPath is already set to $current"
+    return
+  fi
+
+  git config --global core.hooksPath "$hooks_dir"
+  echo "Configured shared Git hooks: $hooks_dir (see git-hooks/ in the dotfiles README)"
+}
+
 APT_WAIT_TIMEOUT="${APT_WAIT_TIMEOUT:-300}"
 
 apt_lock_processes() {
@@ -126,6 +153,7 @@ INSTALL_CURL=false
 INSTALL_RSYNC=false
 INSTALL_GIT=false
 CONFIGURE_GLOBAL_GIT_EXCLUDES=false
+CONFIGURE_GLOBAL_GIT_HOOKS=false
 INSTALL_UV=false
 INSTALL_EUPORIE=false
 INSTALL_GIT_FILTER_REPO=false
@@ -246,6 +274,11 @@ if [[ "$INSTALL_GIT" == true ]] || command -v git &>/dev/null; then
     fi
   else
     echo "Git global excludes already cover CLAUDE.md, .DS_Store, .env, and .zvec-grep/"
+  fi
+  if git_global_hooks_needs_setup; then
+    if prompt_yes_no "Use the shared Git hooks (commit message, agent-file and secret checks) for all repositories?"; then
+      CONFIGURE_GLOBAL_GIT_HOOKS=true
+    fi
   fi
 fi
 
@@ -910,6 +943,10 @@ fi
 
 if [[ "$CONFIGURE_GLOBAL_GIT_EXCLUDES" == true ]]; then
   configure_git_global_excludes
+fi
+
+if [[ "$CONFIGURE_GLOBAL_GIT_HOOKS" == true ]]; then
+  configure_git_global_hooks
 fi
 
 # Install git-filter-repo

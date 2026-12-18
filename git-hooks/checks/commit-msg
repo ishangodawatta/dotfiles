@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Global commit message check.
+#
+# - Subject uses a Conventional Commit prefix and is at most 50 characters.
+#   Merge, revert and fixup/squash/amend subjects are exempt.
+#   Opt a repository out with: git config hooks.conventional false
+# - No AI attribution (Co-Authored-By or "Generated with" lines naming an
+#   AI tool). This applies even where the prefix check is off.
+
+set -u
+export LC_ALL="${LC_ALL:-en_GB.UTF-8}"
+
+msg_file="$1"
+comment_char=$(git config core.commentChar 2>/dev/null || echo '#')
+[ "$comment_char" = "auto" ] && comment_char='#'
+
+# Drop comment lines and everything below the scissors line (commit -v).
+body=$(sed -e '/^# -\{24\} >8 -\{24\}$/,$d' "$msg_file" | grep -v "^${comment_char}" || true)
+subject=$(printf '%s\n' "$body" | sed -n '/[^[:space:]]/{p;q;}')
+
+fail=0
+err() { printf 'commit-msg: %s\n' "$*" >&2; fail=1; }
+
+if [ "$(git config --bool hooks.conventional 2>/dev/null)" != "false" ]; then
+    case "$subject" in
+        "Merge "* | "Revert "* | "fixup! "* | "squash! "* | "amend! "*) ;;
+        *)
+            prefix_re='^(feat|fix|chore|refactor|docs|style|test|perf|build|ci)(\([^)]+\))?!?: [^[:space:]]'
+            if ! printf '%s' "$subject" | grep -Eq "$prefix_re"; then
+                err "subject needs a prefix: feat|fix|chore|refactor|docs|style|test|perf|build|ci, e.g. 'fix: Handle empty trace'"
+            fi
+            if [ "${#subject}" -gt 50 ]; then
+                err "subject is ${#subject} characters; keep it to 50 or fewer"
+            fi
+            ;;
+    esac
+fi
+
+ai_re='(claude|anthropic|codex|openai|chatgpt|copilot|cursor|gemini|aider)'
+if printf '%s\n' "$body" | grep -Eiq "^co-authored-by:.*${ai_re}|generated (with|by) .*${ai_re}"; then
+    err "remove the AI attribution line (Co-Authored-By / Generated with)"
+fi
+
+if [ "$fail" -ne 0 ]; then
+    printf 'commit-msg: subject was: %s\n' "$subject" >&2
+    exit 1
+fi
+exit 0

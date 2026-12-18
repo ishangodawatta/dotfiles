@@ -93,6 +93,43 @@ Install or reinstall with `./setup-vault-autopush.sh`; the template is
 - iCloud placeholders (`*.icloud`) are never committed.
 - Log: `~/Library/Logs/vault-autopush.log` (trimmed to the last 500 lines).
 
+## Shared Git hooks
+
+`git-hooks/` holds hooks that run in every repository once
+`core.hooksPath` points at it (the setup scripts offer this, or run
+`git config --global core.hooksPath ~/src/dotfiles/git-hooks`). They apply to
+commits from any agent and from you.
+
+- `commit-msg`: Conventional Commit prefix (`feat`, `fix`, `chore`, `refactor`,
+  `docs`, `style`, `test`, `perf`, `build`, `ci`), subject of 50 characters or
+  fewer, and no AI attribution lines. Merge, revert and fixup subjects are exempt.
+- `pre-commit`: blocks newly added agent-specific files (`CLAUDE.md`,
+  `.claude/`, `.codex/`, `.cursor/`, `.windsurf/`) and runs `gitleaks` on the
+  staged changes when it is installed. Files a repository already tracks can
+  still change.
+
+Every hook name is a link to `git-hooks/_dispatch`, which runs the global check
+and then the repository's own hook in `.git/hooks/` (Git LFS, the pre-commit
+framework), because setting `core.hooksPath` otherwise stops those running.
+
+Per-repository switches:
+
+- `git config hooks.conventional false`: skip the prefix and length check
+  (attribution is still checked), for repositories with another convention.
+- `git config hooks.allowAgentFiles true`: allow agent-specific files.
+- `git config hooks.global false`: skip all global checks; the repository's
+  own hooks still run.
+
+Limits:
+
+- A repository with its own `core.hooksPath` (husky, for example) does not run
+  these hooks.
+- `pre-commit install` refuses to run while `core.hooksPath` is set. Use
+  `GIT_CONFIG_GLOBAL=/dev/null pre-commit install`; the hook it installs is
+  still called through the dispatcher.
+
+Run the tests with `./git-hooks/test-hooks.sh`.
+
 ## AI tooling (Claude Code, OpenAI Codex)
 
 Both Claude Code and Codex CLI are configured via an Obsidian vault at `~/src/obsidian/projects/agents/`. The setup scripts symlink the vault contents into `~/.claude/`, `~/.codex/`, and `~/.agents/` so all AI config (instructions, settings, skills, per-project memory) lives in one private location instead of being committed to this repo.
