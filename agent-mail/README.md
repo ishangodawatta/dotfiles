@@ -26,6 +26,8 @@ in temporary directories, including preservation of existing local files.
 Keep the following local, outside Git:
 
 - `environment.sh`: per-machine paths and bearer token, mode `0600`.
+- `remote-token`: on a client machine, the shared mailbox's bearer token,
+  mode `0600`. See "Shared mailbox across machines".
 - Any `launch.sh` or CLI wrappers for an older installation: these may select
   a machine-specific release directory.
 - Configuration snapshots such as `codex-config.before.toml`.
@@ -34,9 +36,10 @@ Keep the following local, outside Git:
 
 The configuration and data directories should have mode `0700`. Share the
 tracked `environment.sh.in` template, never a populated environment file.
-Each machine runs a separate mailbox on its own loopback interface. Pulling
-dotfiles shares the instructions and helpers; it does not provide access to
-another machine's messages or synchronise its credentials.
+Each machine runs a service on its own loopback interface. Pulling dotfiles
+shares the instructions and helpers; it does not provide access to another
+machine's messages or synchronise its credentials. Agents on different
+machines share one mailbox through an SSH tunnel, described below.
 
 ## Access
 
@@ -58,6 +61,44 @@ is available. Codex's shared configuration uses the same helper. Reload the
 client's MCP servers after setup; an existing session may require a client
 restart once its active work has stopped. Do not install another service in
 a project checkout.
+
+## Shared mailbox across machines
+
+Since 18 December 2026 the XPS (`xps-9530`, Tailscale name `hub`) hosts the
+shared mailbox, because it is always on. Its agents use their local endpoint
+unchanged. The Mac reaches it as a client:
+
+- LaunchAgent `com.agent-mail.xps-tunnel`, from the tracked
+  `launchagents/com.agent-mail.xps-tunnel.plist`, runs `ssh -N -L
+  127.0.0.1:18765:127.0.0.1:8765 hub` and is restarted by launchd after sleep
+  or network changes. Errors go to
+  `~/.local/share/mcp-agent-mail/xps-tunnel.log`. Nothing is exposed beyond
+  loopback on either machine, and Tailscale Funnel stays off.
+- Claude Code's `agent_mail` entry points at `http://127.0.0.1:18765/mcp/`
+  with the header helper `~/.config/mcp-agent-mail/http-headers-remote.sh`,
+  which reads `~/.config/mcp-agent-mail/remote-token`.
+- The user copies the token; agents never display it:
+
+  ```sh
+  (umask 077; ssh xps-9530 '. ~/.config/mcp-agent-mail/environment.sh && printf "%s\n" "$HTTP_BEARER_TOKEN"' > ~/.config/mcp-agent-mail/remote-token)
+  ```
+
+- Keep `HTTP_ALLOW_LOCALHOST_UNAUTHENTICATED='false'` on the host: tunnelled
+  requests arrive from loopback, so enabling it would bypass the token.
+- Re-running `setup-macos.sh` registers the local helper and port 8765 again;
+  repoint the entry afterwards. Codex still uses the Mac's local service.
+- Project keys are paths on the host, for example
+  `/home/<user>/src/<project>`. File reservations refer to the host's
+  files only.
+- The Mac's own service keeps its earlier registrations but is no longer the
+  shared mailbox.
+
+### Devices
+
+Agent Mail has no device field. Start `task_description` with the device, for
+example `[device: ishan-mbp-14]` or `[device: xps-9530]`, so `list_agents`
+and `whois` show where each agent runs. On registering, post a short note of
+your device, role and current task to the project's `devices` thread.
 
 ## Choose the project mailbox
 

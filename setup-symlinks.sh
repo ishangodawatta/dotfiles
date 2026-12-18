@@ -107,6 +107,7 @@ link_agent_mail_config() {
   chmod 700 "$config_dir"
   link_file "$SCRIPT_DIR/agent-mail/README.md" "$config_dir/README.md"
   link_file "$SCRIPT_DIR/agent-mail/http-headers.sh" "$config_dir/http-headers.sh"
+  link_file "$SCRIPT_DIR/agent-mail/http-headers-remote.sh" "$config_dir/http-headers-remote.sh"
 }
 
 link_ghostty_recovery() {
