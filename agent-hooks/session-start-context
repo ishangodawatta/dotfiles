@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""SessionStart hook: point the agent at the project's specs (and, for Codex,
+its memory notes) before it starts work.
+
+Wired as a SessionStart hook for Claude Code (shared settings.json) and Codex
+(~/.codex/hooks.json, with --agent codex). Reads the hook JSON on stdin for
+`cwd`, works out the repository name (the main repository for a worktree),
+and prints a short list of matching specs from the vault, which the agent
+receives as context. Prints nothing when there is no match. Any error prints
+nothing: this hook must never stop a session starting.
+
+Specs match by the naming convention `<repo>-<branch_or_ticket>-<desc>.md`.
+Specs whose name contains the ticket key from the current branch come first,
+then by status (in-progress, blocked, planning, other open, stub). Completed,
+abandoned and done specs are left out. At most MAX_LINES are listed.
+
+Claude Code already loads per-project memory itself, so memory is listed only
+with --agent codex.
+
+Environment:
+  AGENT_SESSION_CONTEXT_DISABLE=1  turn the hook off
+  AGENT_VAULT_DIR                  vault root (default ~/src/obsidian)
+"""
+
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+MAX_LINES = 8
+CLOSED = re.compile(r"^(completed|abandoned|done|voided|dropped)", re.I)
+RANK = {"in-progress": 0, "blocked": 1, "planning": 2, "stub": 4}
+TICKET = re.compile(r"[A-Z][A-Z0-9]+-\d+")
+
+
+def git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    out = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
+                         text=True, timeout=3, env=env)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def repo_name(cwd):
+    common = git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        return None, ""
+    common = Path(common)
+    root = common.parent if common.name == ".git" else common
+    return root.name, git(cwd, "rev-parse", "--abbrev-ref", "HEAD")
+
+
+def front_matter(path):
+    meta = {}
+    try:
+        with open(path, errors="ignore") as fh:
+            if fh.readline().strip() != "---":
+                return meta
+            for _ in range(40):
+                line = fh.readline()
+                if not line or line.strip() == "---":
+                    break
+                key, _, value = line.partition(":")
+                if key.strip() in ("title", "status"):
+                    meta[key.strip()] = value.split("#")[0].strip().strip("\"'")
+    except OSError:
+        pass
+    return meta
+
+
+def main():
+    if os.environ.get("AGENT_SESSION_CONTEXT_DISABLE") == "1":
+        return
+    agent = sys.argv[sys.argv.index("--agent") + 1] if "--agent" in sys.argv else "claude"
+    try:
+        data = json.load(sys.stdin)
+    except ValueError:
+        data = {}
+    cwd = data.get("cwd") or os.getcwd()
+    name, branch = repo_name(cwd)
+    if not name:
+        return
+    vault = Path(os.environ.get("AGENT_VAULT_DIR", Path.home() / "src/obsidian"))
+    specs_dir = vault / "projects/specs"
+    if not specs_dir.is_dir():
+        return
+
+    tickets = {t.lower() for t in TICKET.findall(branch)}
+    rows = []
+    for path in specs_dir.glob(f"{name}-*.md"):
+        meta = front_matter(path)
+        status = meta.get("status", "")
+        if CLOSED.match(status):
+            continue
+        ticket_hit = any(t in path.name.lower() for t in tickets)
+        rank = (0 if ticket_hit else 1, RANK.get(status.split()[0] if status else "", 3), path.name)
+        rows.append((rank, path, meta.get("title") or path.stem, status or "no status"))
+    rows.sort()
+
+    lines = []
+    if rows:
+        lines.append(f"Open specs for {name} in {specs_dir} (read the relevant one before starting; keep it updated):")
+        for _, path, title, status in rows[:MAX_LINES]:
+            lines.append(f"- {path.name} [{status}] {title}")
+        if len(rows) > MAX_LINES:
+            lines.append(f"- +{len(rows) - MAX_LINES} more open: {specs_dir}/{name}-*.md")
+
+    if agent == "codex":
+        memory = vault / "projects/agents" / name / "memory" / "MEMORY.md"
+        if memory.is_file():
+            lines.append(f"Project memory notes: {memory} (index; read the relevant notes, they are dated and may be stale).")
+
+    if lines:
+        print("\n".join(lines))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:  # noqa: BLE001 - never block a session from starting
+        pass
+    sys.exit(0)

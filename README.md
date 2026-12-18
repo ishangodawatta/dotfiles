@@ -150,6 +150,21 @@ dotfiles is cloned at `~/src/dotfiles`). For Codex, add the same command as a
 `Stop` hook in `~/.codex/hooks.json`; Codex asks to trust changed hooks on the
 next run. Tests: `python3 agent-hooks/test_stop_check.py`.
 
+## Agent session-start context
+
+`agent-hooks/session-start-context` runs when a Claude Code or Codex session
+starts. It lists up to eight open specs for the current repository from the
+vault (`projects/specs/<repo>-*.md`; a worktree uses its main repository's
+name), with specs matching the branch's ticket key first, then in-progress,
+blocked, planning and stub. Completed, abandoned and done specs are left out.
+With `--agent codex` it also points at the project's memory index, which Claude
+Code loads by itself. It prints nothing when nothing matches, and any error
+prints nothing. Switch: `AGENT_SESSION_CONTEXT_DISABLE=1`.
+
+Claude Code calls it from the shared vault `settings.json`; for Codex add it as
+a `SessionStart` hook in `~/.codex/hooks.json` with `--agent codex`. Tests:
+`python3 agent-hooks/test_session_start_context.py`.
+
 ## AI tooling (Claude Code, OpenAI Codex)
 
 Both Claude Code and Codex CLI are configured via an Obsidian vault at `~/src/obsidian/projects/agents/`. The setup scripts symlink the vault contents into `~/.claude/`, `~/.codex/`, and `~/.agents/` so all AI config (instructions, settings, skills, per-project memory) lives in one private location instead of being committed to this repo.
