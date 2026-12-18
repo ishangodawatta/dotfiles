@@ -1,0 +1,12 @@
+[Unit]
+Description=MCP Agent Mail (local coordination server for coding agents)
+
+[Service]
+# Load the owner-only environment file at start so the bearer token never
+# appears in this unit.
+ExecStart=/bin/sh -c '. "$HOME/.config/mcp-agent-mail/environment.sh" && exec "$HOME/.local/bin/mcp-agent-mail" serve --no-tui >>"$HOME/.local/share/mcp-agent-mail/server.log" 2>&1'
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

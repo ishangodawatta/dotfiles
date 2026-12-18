@@ -95,13 +95,25 @@ optional; this setup does not enable a workflow around them.
 Checking the mailbox requires an active agent turn. This setup does not
 configure automatic notification or wake-up of idle chats.
 
+## Local service on Debian
+
+`setup-debian.sh` installs the same pinned release, verified with apt's
+`minisign`, and runs it as the tracked `systemd/agent-mail.service` user unit,
+which sources `environment.sh` at start. Inspect or restart it with:
+
+```sh
+systemctl --user status agent-mail.service
+systemctl --user restart agent-mail.service
+```
+
+The server log is `~/.local/share/mcp-agent-mail/server.log`.
+
 ## Local service on macOS
 
 The dotfiles installer in `setup-macos.sh` pins release `v0.3.40`, verifies its
 signed checksums and places the binaries in `~/.local/bin/`. It uses the
 tracked `launchagents/com.agent-mail.plist` template and starts the
-`com.agent-mail` LaunchAgent at login. Debian setup shares the guide and
-helper but does not install the server.
+`com.agent-mail` LaunchAgent at login.
 
 An older local installation may instead use `local.agent-mail`, with binaries
 under `~/.local/share/mcp-agent-mail/releases/` and a local `launch.sh`.

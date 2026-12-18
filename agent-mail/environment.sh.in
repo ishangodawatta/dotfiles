@@ -1,4 +1,4 @@
-# Agent Mail server environment for this Mac. Holds the local bearer token;
+# Agent Mail server environment for this machine. Holds the local bearer token;
 # keep owner-only (0600) and never copy into the vault or dotfiles.
 export STORAGE_ROOT="$HOME/.local/share/mcp-agent-mail/data"
 export DATABASE_URL="sqlite:///$HOME/.local/share/mcp-agent-mail/data/storage.sqlite3"
