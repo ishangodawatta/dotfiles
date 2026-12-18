@@ -85,8 +85,9 @@ unchanged. The Mac reaches it as a client:
 
 - Keep `HTTP_ALLOW_LOCALHOST_UNAUTHENTICATED='false'` on the host: tunnelled
   requests arrive from loopback, so enabling it would bypass the token.
-- Re-running `setup-macos.sh` registers the local helper and port 8765 again;
-  repoint the entry afterwards. Codex still uses the Mac's local service.
+- `setup-macos.sh` installs the tunnel and registers this entry when
+  `remote-token` exists; it leaves an existing `agent_mail` entry unchanged.
+  Codex still uses the Mac's local service.
 - Project keys are paths on the host, for example
   `/home/<user>/src/<project>`. File reservations refer to the host's
   files only.
