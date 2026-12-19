@@ -1,0 +1,776 @@
+#!/usr/bin/env python3
+"""Keep git checkouts up to date unattended, with agent conflict resolution.
+
+Run by a systemd user timer (systemd/git-autopull@.timer) for each repository.
+Each run, under a per-repository lock:
+
+1. Fetch. If the checkout already contains upstream, stop.
+2. Snapshot the uncommitted work (tracked edits and untracked, non-ignored
+   files) as a commit, without touching the checkout.
+3. Merge base -> upstream and base -> local in memory (`git merge-tree`).
+   A clean merge that passes the automatic checks is applied directly.
+4. Otherwise a resolver agent (`claude -p`) merges in a fixed worktree, the
+   automatic checks run, and an independent read-only reviewer agent checks
+   the result. One retry with the reviewer's findings, then escalate.
+5. Apply: the branch moves to upstream and the working tree holds the merged
+   result, so local work stays uncommitted on top. A backup ref keeps the
+   pre-apply state (refs/autopull/backup/...).
+
+Escalations are records under the state directory. They are shown to the
+user by `autopull hook` (a Claude Code SessionStart hook) and handled with
+`autopull list|show|apply|discard`. Nothing is ever committed to the user's
+branch or pushed.
+
+Environment:
+  AUTOPULL_STATE_DIR   state root (default ~/.local/state/autopull)
+  AUTOPULL_CLAUDE      agent command (default: claude)
+  AUTOPULL_MODEL       model alias for both agents (default: opus)
+  AUTOPULL_BUDGET_USD  spending cap per agent run (default: 5)
+  AUTOPULL_DISABLE=1   do nothing
+  AUTOPULL_AGENT=1     set inside agent runs; the hook stays silent there
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from string import Template
+
+HERE = Path(__file__).resolve().parent
+STATE = Path(os.environ.get("AUTOPULL_STATE_DIR",
+                            Path.home() / ".local/state/autopull"))
+CLAUDE = os.environ.get("AUTOPULL_CLAUDE", "claude")
+MODEL = os.environ.get("AUTOPULL_MODEL", "opus")
+BUDGET = os.environ.get("AUTOPULL_BUDGET_USD", "5")
+RESOLVER_TURNS, REVIEWER_TURNS = 80, 50
+RESOLVER_TIMEOUT, REVIEWER_TIMEOUT = 45 * 60, 20 * 60
+ROUNDS = 2  # one retry after a rejection
+
+IDENTITY = {
+    "GIT_AUTHOR_NAME": "autopull", "GIT_AUTHOR_EMAIL": "autopull@localhost",
+    "GIT_COMMITTER_NAME": "autopull", "GIT_COMMITTER_EMAIL": "autopull@localhost",
+}
+MARKER = re.compile(rb"^(<{7} |>{7} |\|{7} )", re.M)
+
+RESOLVER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["clean", "escalate"]},
+        "summary": {"type": "string"},
+        "files": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"path": {"type": "string"},
+                           "decision": {"type": "string"},
+                           "reason": {"type": "string"}},
+            "required": ["path", "decision", "reason"]}},
+    },
+    "required": ["verdict", "summary", "files"],
+}
+REVIEWER_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "verdict": {"type": "string", "enum": ["approve", "reject"]},
+        "summary": {"type": "string"},
+        "findings": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"path": {"type": "string"},
+                           "problem": {"type": "string"}},
+            "required": ["path", "problem"]}},
+    },
+    "required": ["verdict", "summary", "findings"],
+}
+
+GIT_RO = ["Bash(git diff:*)", "Bash(git show:*)", "Bash(git log:*)",
+          "Bash(git status:*)", "Bash(git ls-files:*)", "Bash(git cat-file:*)",
+          "Bash(git merge-base:*)", "Bash(python3 -m json.tool:*)",
+          "Bash(python3 -m py_compile:*)"]
+DENY = ["Bash(git push:*)", "Bash(git reset:*)", "Bash(git stash:*)",
+        "Bash(git commit:*)", "Bash(git checkout:*)", "Bash(git switch:*)",
+        "Bash(git restore:*)", "Bash(git clean:*)", "Bash(rm:*)",
+        "WebFetch", "WebSearch"]
+RESOLVER_TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"] + GIT_RO
+REVIEWER_TOOLS = ["Read", "Glob", "Grep"] + GIT_RO
+
+
+def log(msg):
+    print(f"autopull: {msg}", file=sys.stderr, flush=True)
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class GitError(RuntimeError):
+    pass
+
+
+def git(repo, *args, env=None, check=True, input=None):
+    full = dict(os.environ, **IDENTITY, GIT_TERMINAL_PROMPT="0")
+    full.setdefault("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=20")
+    full.update(env or {})
+    out = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *args],
+                         capture_output=True, env=full, input=input)
+    if check and out.returncode != 0:
+        raise GitError(f"git {' '.join(args)}: {out.stderr.decode(errors='replace').strip()}")
+    return out
+
+
+def out(repo, *args, **kw):
+    return git(repo, *args, **kw).stdout.decode().strip()
+
+
+def blob(repo, rev, path):
+    res = git(repo, "cat-file", "blob", f"{rev}:{path}", check=False)
+    return res.stdout if res.returncode == 0 else None
+
+
+# ---------------------------------------------------------------- state
+
+def repo_key(repo):
+    return re.sub(r"[^A-Za-z0-9_.-]", "_", str(repo).strip("/"))
+
+
+def load(path, default):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def esc_dir():
+    return STATE / "escalations"
+
+
+def records():
+    out_ = []
+    for p in sorted(esc_dir().glob("*.json"), key=lambda p: int(p.stem)):
+        rec = load(p, None)
+        if rec:
+            out_.append(rec)
+    return out_
+
+
+def record(n):
+    rec = load(esc_dir() / f"{n}.json", None)
+    if not rec:
+        sys.exit(f"autopull: no record {n}")
+    return rec
+
+
+def save_record(rec):
+    save(esc_dir() / f"{rec['id']}.json", rec)
+
+
+def new_record(repo, **fields):
+    counter = STATE / "next_id"
+    n = int(counter.read_text()) if counter.exists() else 1
+    counter.parent.mkdir(parents=True, exist_ok=True)
+    counter.write_text(str(n + 1))
+    rec = {"id": n, "repo": str(repo), "created": now(), "notified": False, **fields}
+    (esc_dir() / str(n)).mkdir(parents=True, exist_ok=True)
+    save_record(rec)
+    return rec
+
+
+def open_record(repo):
+    for rec in records():
+        if rec["repo"] == str(repo) and rec["status"] == "open":
+            return rec
+    return None
+
+
+class Lock:
+    def __init__(self, repo):
+        self.path = STATE / "locks" / f"{repo_key(repo)}.lock"
+
+    def __enter__(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.fh = open(self.path, "w")
+        try:
+            fcntl.flock(self.fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            self.fh.close()
+            return None
+        return self
+
+    def __exit__(self, *exc):
+        if not self.fh.closed:
+            fcntl.flock(self.fh, fcntl.LOCK_UN)
+            self.fh.close()
+
+
+# ---------------------------------------------------------------- git steps
+
+def in_progress(repo):
+    gitdir = Path(out(repo, "rev-parse", "--absolute-git-dir"))
+    return [m for m in ("MERGE_HEAD", "rebase-merge", "rebase-apply",
+                        "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG")
+            if (gitdir / m).exists()]
+
+
+def snapshot(repo, base):
+    """Commit the working tree (tracked + untracked, not ignored) on top of
+    base, using a temporary index so the checkout is not touched."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        git(repo, "read-tree", base, env=env)
+        git(repo, "add", "-A", "--", ".", env=env)
+        tree = out(repo, "write-tree", env=env)
+    commit = out(repo, "commit-tree", tree, "-p", base, "-m", "autopull: local snapshot")
+    return commit, tree
+
+
+def tree_of(repo, rev):
+    return out(repo, "rev-parse", f"{rev}^{{tree}}")
+
+
+def changed(repo, a, b):
+    res = out(repo, "diff", "--name-only", "--no-renames", a, b)
+    return set(filter(None, res.splitlines()))
+
+
+def checks(repo, base, upstream, local, result):
+    """Automatic checks on a merge result. Returns a list of problems."""
+    problems = []
+    paths = changed(repo, base, upstream) | changed(repo, base, local)
+    for path in sorted(paths):
+        b, u, l, r = (blob(repo, rev, path) for rev in (base, upstream, local, result))
+        if r is None:
+            if u is not None and l is not None:
+                problems.append(f"{path}: deleted although both sides keep it")
+            elif u is None and l is not None and l != b:
+                problems.append(f"{path}: deleted upstream but changed locally; "
+                                "the local change was dropped")
+            elif l is None and u is not None and u != b:
+                problems.append(f"{path}: deleted locally but changed upstream; "
+                                "the upstream change was dropped")
+            continue
+        sides = [s for s in (u, l) if s is not None]
+        if MARKER.search(r) and not any(MARKER.search(s) for s in sides):
+            problems.append(f"{path}: conflict markers left in the file")
+        if path.endswith(".json") and not parses_json(r) and any(map(parses_json, sides)):
+            problems.append(f"{path}: no longer valid JSON")
+        if path.endswith(".py") and not compiles(r) and any(map(compiles, sides)):
+            problems.append(f"{path}: no longer valid Python")
+        if path.endswith(".md") and not front_closed(r) and any(map(front_closed, sides)):
+            problems.append(f"{path}: front matter no longer closed")
+        big = [len(s) for s in sides if len(s) > 200]
+        if big and len(r) < 0.5 * min(big):
+            problems.append(f"{path}: less than half the size of both sides")
+    return problems
+
+
+def parses_json(data):
+    try:
+        json.loads(data)
+        return True
+    except ValueError:
+        return False
+
+
+def compiles(data):
+    try:
+        compile(data, "<merge>", "exec")
+        return True
+    except (SyntaxError, ValueError):
+        return False
+
+
+def front_closed(data):
+    lines = data.split(b"\n")
+    if not lines or lines[0].strip() != b"---":
+        return False
+    return any(line.strip() == b"---" for line in lines[1:200])
+
+
+def apply(repo, branch, base, upstream, expected_tree, result_tree):
+    """Move the branch to upstream and make the working tree hold the result,
+    leaving local work uncommitted. Refuses if the checkout changed since the
+    snapshot. Returns an error string or None."""
+    head = out(repo, "rev-parse", "HEAD")
+    if head != base:
+        return f"HEAD moved from {base[:12]} to {head[:12]} since the snapshot"
+    snap, tree = snapshot(repo, base)
+    if tree != expected_tree:
+        return "local files changed since the snapshot"
+    if in_progress(repo):
+        return "a git operation started in the checkout"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    git(repo, "update-ref", f"refs/autopull/backup/{stamp}", snap)
+    git(repo, "read-tree", "--reset", "-u", result_tree)
+    git(repo, "update-ref", "-m", "autopull: fast-forward to upstream",
+        f"refs/heads/{branch}", upstream, base)
+    git(repo, "read-tree", upstream)
+    git(repo, "update-index", "-q", "--refresh", check=False)
+    _, after = snapshot(repo, upstream)
+    if after != result_tree:
+        return (f"checkout does not match the result after applying; "
+                f"pre-apply state is in refs/autopull/backup/{stamp}")
+    return None
+
+
+# ---------------------------------------------------------------- agents
+
+def run_agent(role, prompt, schema, cwd, tools, timeout, turns, report):
+    cmd = [CLAUDE, "-p", "--output-format", "json", "--json-schema", json.dumps(schema),
+           "--model", MODEL, "--max-turns", str(turns), "--max-budget-usd", BUDGET,
+           "--settings", json.dumps({"disableAllHooks": True}),
+           "--strict-mcp-config", "--no-session-persistence",
+           "--allowedTools", ",".join(tools), "--disallowedTools", ",".join(DENY)]
+    env = dict(os.environ, AUTOPULL_AGENT="1")
+    log(f"starting {role} in {cwd}")
+    proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            start_new_session=True)
+    try:
+        stdout, stderr = proc.communicate(prompt.encode(), timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.communicate()
+        report.write_text(json.dumps({"error": f"timed out after {timeout}s"}, indent=2))
+        return None
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        data = {"error": "unparseable output", "exit": proc.returncode,
+                "stdout": stdout.decode(errors="replace")[-4000:],
+                "stderr": stderr.decode(errors="replace")[-4000:]}
+    report.write_text(json.dumps(data, indent=2))
+    verdict = data.get("structured_output") if isinstance(data, dict) else None
+    log(f"{role} finished: {verdict.get('verdict') if verdict else 'no verdict'}, "
+        f"cost {data.get('total_cost_usd') if isinstance(data, dict) else '?'}")
+    return verdict
+
+
+def prompt_text(name, **values):
+    return Template((HERE / "prompts" / f"{name}.md").read_text()).safe_substitute(values)
+
+
+def bullet(items, limit=60):
+    items = list(items)
+    lines = [f"- {i}" for i in items[:limit]]
+    if len(items) > limit:
+        lines.append(f"- ... and {len(items) - limit} more")
+    return "\n".join(lines) or "- (none)"
+
+
+def worktree_path(repo):
+    return STATE / "work" / repo_key(repo)
+
+
+def remove_worktree(repo):
+    path = worktree_path(repo)
+    if path.exists():
+        git(repo, "worktree", "remove", "--force", str(path), check=False)
+        shutil.rmtree(path, ignore_errors=True)
+    git(repo, "worktree", "prune", check=False)
+
+
+def resolve_with_agents(repo, branch, base, upstream, local, rec_dir, pre_problems=()):
+    """Returns (result_commit or None, status, notes)."""
+    remove_worktree(repo)
+    wt = worktree_path(repo)
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    git(repo, "worktree", "add", "--detach", str(wt), upstream)
+    merge = git(wt, "merge", "--no-ff", "--no-commit", local, check=False)
+    conflicts = out(wt, "diff", "--name-only", "--diff-filter=U").splitlines()
+    log(f"merge in worktree: {len(conflicts)} conflicted files "
+        f"(exit {merge.returncode})")
+    values = dict(
+        repo=repo, branch=branch, base=base, upstream=upstream, local=local,
+        conflicts=bullet(conflicts) + (
+            "\n\nGit merged without conflicts, but the automatic checks found these "
+            "problems in its result, which you must fix:\n" + bullet(pre_problems)
+            if pre_problems else ""),
+        upstream_log=bullet(out(repo, "log", "--format=%h %s", f"{base}..{upstream}").splitlines()),
+        local_files=bullet(sorted(changed(repo, base, local))),
+        changed=bullet(sorted(changed(repo, base, upstream) | changed(repo, base, local))),
+    )
+    findings = None
+    notes = []
+    result = None
+    for rnd in range(1, ROUNDS + 1):
+        round_note = ""
+        if findings:
+            round_note = ("## Second attempt\n\nYour previous result is in the worktree. An "
+                          "independent reviewer rejected it with these findings. Fix them, "
+                          "or escalate if they cannot be fixed without losing work:\n\n"
+                          + bullet(f"{f['path']}: {f['problem']}" for f in findings))
+        verdict = run_agent(f"resolver (round {rnd})",
+                            prompt_text("resolver", round_note=round_note, **values),
+                            RESOLVER_SCHEMA, wt, RESOLVER_TOOLS, RESOLVER_TIMEOUT,
+                            RESOLVER_TURNS, rec_dir / f"resolver-{rnd}.json")
+        if not verdict:
+            return result, "resolver failed", notes + ["the resolver did not return a verdict"]
+        notes.append(f"resolver round {rnd}: {verdict['verdict']}: {verdict['summary']}")
+        if verdict["verdict"] != "clean":
+            return result, "resolver escalated", notes
+        git(wt, "add", "-A", "--", ".")
+        tree = out(wt, "write-tree")
+        result = out(wt, "commit-tree", tree, "-p", upstream, "-m",
+                     f"autopull: proposed resolution (round {rnd})")
+        git(repo, "update-ref", f"refs/autopull/proposal/{rec_dir.name}", result)
+        problems = checks(repo, base, upstream, local, result)
+        if problems:
+            (rec_dir / f"checks-{rnd}.txt").write_text("\n".join(problems) + "\n")
+            return result, "automatic checks failed", notes + problems
+        review = run_agent(f"reviewer (round {rnd})",
+                           prompt_text("reviewer", result=result, **values),
+                           REVIEWER_SCHEMA, wt, REVIEWER_TOOLS, REVIEWER_TIMEOUT,
+                           REVIEWER_TURNS, rec_dir / f"reviewer-{rnd}.json")
+        if not review:
+            return result, "reviewer failed", notes + ["the reviewer did not return a verdict"]
+        notes.append(f"reviewer round {rnd}: {review['verdict']}: {review['summary']}")
+        if review["verdict"] == "approve":
+            return result, "approved", notes
+        findings = review["findings"] or [{"path": "-", "problem": review["summary"]}]
+    return result, "reviewer rejected twice", notes
+
+
+# ---------------------------------------------------------------- run
+
+def run(repo):
+    repo = Path(repo).resolve()
+    with Lock(repo) as lock:
+        if lock is None:
+            log(f"{repo}: another run holds the lock")
+            return 0
+        return run_locked(repo)
+
+
+def run_locked(repo):
+    state_path = STATE / "repos" / f"{repo_key(repo)}.json"
+    state = load(state_path, {})
+    for rec in records():  # a run killed mid-way (shutdown, timeout) never finished
+        if rec["repo"] == str(repo) and rec["status"] == "working":
+            rec.update(status="interrupted", closed=now())
+            save_record(rec)
+            state.pop("fingerprint", None)
+            save(state_path, state)
+            log(f"{repo}: record {rec['id']} was interrupted; trying again")
+    busy = in_progress(repo)
+    if busy:
+        log(f"{repo}: {', '.join(busy)} in progress; leaving it alone")
+        return 0
+    branch = out(repo, "symbolic-ref", "--short", "-q", "HEAD", check=False)
+    if not branch:
+        log(f"{repo}: detached HEAD; skipping")
+        return 0
+    try:
+        git(repo, "fetch", "--quiet")
+    except GitError as err:
+        log(f"{repo}: fetch failed: {err}")
+        return 1
+    upstream = out(repo, "rev-parse", "-q", "--verify", "@{upstream}", check=False)
+    if not upstream:
+        log(f"{repo}: branch {branch} has no upstream; skipping")
+        return 0
+    base = out(repo, "rev-parse", "HEAD")
+    if git(repo, "merge-base", "--is-ancestor", upstream, base, check=False).returncode == 0:
+        state.pop("fingerprint", None)
+        save(state_path, state)
+        supersede(repo, "checkout already contains upstream")
+        return 0
+
+    local, local_tree = snapshot(repo, base)
+    fingerprint = f"{base}:{upstream}:{local_tree}"
+    pending = open_record(repo)
+    if pending and pending.get("fingerprint") == fingerprint:
+        return 0  # waiting for the user
+    if state.get("fingerprint") == fingerprint:
+        return 0  # already tried this exact situation
+    if pending:
+        supersede(repo, "the situation changed; trying again")
+
+    if git(repo, "merge-base", "--is-ancestor", base, upstream, check=False).returncode != 0:
+        state["fingerprint"] = fingerprint
+        save(state_path, state)
+        escalate(repo, branch, base, upstream, local, local_tree, fingerprint, None,
+                 "local commits are not on upstream",
+                 ["The branch has commits that upstream does not. autopull never "
+                  "rebases or pushes; push or rebase them by hand."])
+        return 0
+
+    if local_tree == tree_of(repo, base):
+        git(repo, "merge", "--ff-only", "--quiet", upstream)
+        log(f"{repo}: fast-forwarded to {upstream[:12]}")
+        state.pop("fingerprint", None)
+        save(state_path, state)
+        return 0
+
+    problems = []
+    merged = git(repo, "merge-tree", "--write-tree", f"--merge-base={base}",
+                 upstream, local, check=False)
+    if merged.returncode == 0:
+        result_tree = merged.stdout.decode().split("\n", 1)[0].strip()
+        problems = checks(repo, base, upstream, local, result_tree)
+        if not problems:
+            err = apply(repo, branch, base, upstream, local_tree, result_tree)
+            if err:
+                log(f"{repo}: not applied: {err}; will retry")
+                return 1
+            log(f"{repo}: updated to {upstream[:12]}, local work kept on top")
+            state.pop("fingerprint", None)
+            save(state_path, state)
+            return 0
+        log(f"{repo}: clean merge failed checks: {problems}")
+
+    state["fingerprint"] = fingerprint
+    save(state_path, state)
+    rec = new_record(repo, status="working", branch=branch, base=base, upstream=upstream,
+                     local=local, local_tree=local_tree, fingerprint=fingerprint)
+    rec_dir = esc_dir() / str(rec["id"])
+    try:
+        result, outcome, notes = resolve_with_agents(repo, branch, base, upstream, local,
+                                                     rec_dir, problems)
+    except Exception as err:  # never leave a record half-made
+        result, outcome, notes = None, "error", [str(err)]
+    rec.update(result=result, outcome=outcome, notes=notes)
+    if outcome == "approved":
+        err = apply(repo, branch, base, upstream, local_tree, tree_of(repo, result))
+        if not err:
+            rec.update(status="auto-applied", closed=now())
+            save_record(rec)
+            remove_worktree(repo)
+            state.pop("fingerprint", None)
+            save(state_path, state)
+            log(f"{repo}: conflict resolved and applied (record {rec['id']})")
+            return 0
+        rec["notes"].append(f"apply refused: {err}")
+        if "changed since the snapshot" in err or "HEAD moved" in err:
+            rec.update(status="superseded", closed=now())
+            save_record(rec)
+            state.pop("fingerprint", None)
+            save(state_path, state)
+            log(f"{repo}: {err}; will try again next run")
+            return 0
+    rec.update(status="open", reason=outcome)
+    save_record(rec)
+    log(f"{repo}: escalated as record {rec['id']}: {outcome}")
+    return 0
+
+
+def escalate(repo, branch, base, upstream, local, local_tree, fingerprint, result,
+             reason, notes):
+    rec = new_record(repo, status="open", branch=branch, base=base, upstream=upstream,
+                     local=local, local_tree=local_tree, fingerprint=fingerprint,
+                     result=result, outcome=reason, reason=reason, notes=notes)
+    log(f"{repo}: escalated as record {rec['id']}: {reason}")
+
+
+def supersede(repo, why):
+    rec = open_record(repo)
+    if rec:
+        rec.update(status="superseded", closed=now())
+        rec.setdefault("notes", []).append(why)
+        save_record(rec)
+        remove_worktree(Path(rec["repo"]))
+        log(f"{repo}: record {rec['id']} superseded: {why}")
+
+
+# ---------------------------------------------------------------- user commands
+
+def recent(rec, days=7):
+    try:
+        made = datetime.strptime(rec["created"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (KeyError, ValueError):
+        return False
+    return (datetime.now(timezone.utc) - made).days < days
+
+
+def cmd_list(_args):
+    shown = False
+    for rec in records():
+        if rec["status"] == "open" or (rec["status"] == "auto-applied" and recent(rec)):
+            shown = True
+            print(f"#{rec['id']}  {rec['status']:12}  {rec['repo']}  {rec.get('reason') or rec.get('outcome')}"
+                  f"  ({rec['created']})")
+    if not shown:
+        print("nothing waiting")
+
+
+def cmd_show(args):
+    rec = record(args.id)
+    print(f"#{rec['id']} {rec['repo']} ({rec['branch']})  status: {rec['status']}")
+    print(f"created {rec['created']}  outcome: {rec.get('outcome')}")
+    print(f"base {rec['base'][:12]}  upstream {rec['upstream'][:12]}  "
+          f"local snapshot {rec['local'][:12]}")
+    for note in rec.get("notes") or []:
+        print(f"  - {note}")
+    rec_dir = esc_dir() / str(rec["id"])
+    for report in sorted(rec_dir.glob("*")):
+        data = load(report, None) if report.suffix == ".json" else None
+        verdict = (data or {}).get("structured_output")
+        if verdict:
+            print(f"\n{report.name}: {verdict.get('verdict')}: {verdict.get('summary')}")
+            for item in verdict.get("files", []) + verdict.get("findings", []):
+                print(f"  {item.get('path')}: {item.get('decision') or item.get('problem')}"
+                      + (f" ({item['reason']})" if item.get("reason") else ""))
+        elif report.suffix == ".txt":
+            print(f"\n{report.name}:\n{report.read_text()}")
+    if rec["status"] == "open" and worktree_path(Path(rec["repo"])).exists():
+        print(f"\nWorktree (edit here to change what `apply` uses): "
+              f"{worktree_path(Path(rec['repo']))}")
+    if rec.get("result"):
+        print(f"\nProposed result: {rec['result'][:12]}")
+        print(f"  compare with your work:  git -C {rec['repo']} diff {rec['local'][:12]} {rec['result'][:12]}")
+        print(f"  compare with upstream:   git -C {rec['repo']} diff {rec['upstream'][:12]} {rec['result'][:12]}")
+    print(f"Reports: {rec_dir}")
+
+
+def worktree_result(repo, rec):
+    """The worktree's current contents as a commit on upstream, so edits made
+    after the escalation (by the user or their session) are what gets applied."""
+    wt = worktree_path(repo)
+    if not wt.exists():
+        return rec.get("result")
+    git(wt, "add", "-A", "--", ".")
+    tree = out(wt, "write-tree")
+    if rec.get("result") and tree == tree_of(repo, rec["result"]):
+        return rec["result"]
+    return out(wt, "commit-tree", tree, "-p", rec["upstream"], "-m",
+               "autopull: resolution edited after escalation")
+
+
+def cmd_apply(args):
+    rec = record(args.id)
+    if rec["status"] != "open":
+        sys.exit(f"autopull: record {rec['id']} is {rec['status']}, not open")
+    repo = Path(rec["repo"])
+    with Lock(repo) as lock:
+        if lock is None:
+            sys.exit("autopull: a run is in progress for this repository; try again shortly")
+        result = worktree_result(repo, rec)
+        if not result:
+            sys.exit(f"autopull: record {rec['id']} has nothing to apply "
+                     f"({rec.get('reason')}); resolve it by hand, then "
+                     f"`autopull discard {rec['id']}`")
+        problems = checks(repo, rec["base"], rec["upstream"], rec["local"], result)
+        if problems:
+            sys.exit("autopull: not applied; the result in "
+                     f"{worktree_path(repo)} fails the checks:\n  " + "\n  ".join(problems))
+        rec["result"] = result
+        err = apply(repo, rec["branch"], rec["base"], rec["upstream"], rec["local_tree"],
+                    tree_of(repo, result))
+        if err:
+            sys.exit(f"autopull: not applied: {err}. Discard it and let the next run retry.")
+        rec.update(status="applied", closed=now(), notified=True)
+        save_record(rec)
+        remove_worktree(repo)
+        state_path = STATE / "repos" / f"{repo_key(repo)}.json"
+        state = load(state_path, {})
+        state.pop("fingerprint", None)
+        save(state_path, state)
+    print(f"applied #{rec['id']}: {repo} is on {rec['upstream'][:12]} with your work on top")
+
+
+def cmd_discard(args):
+    rec = record(args.id)
+    if rec["status"] != "open":
+        sys.exit(f"autopull: record {rec['id']} is {rec['status']}, not open")
+    repo = Path(rec["repo"])
+    with Lock(repo) as lock:
+        if lock is None:
+            sys.exit("autopull: a run is in progress for this repository; try again shortly")
+        rec.update(status="discarded", closed=now(), notified=True)
+        save_record(rec)
+        remove_worktree(repo)
+    print(f"discarded #{rec['id']}. autopull will not retry this exact situation; it tries "
+          f"again once the checkout or upstream changes.")
+
+
+def cmd_hook(_args):
+    """Claude Code SessionStart hook. Never fails, prints nothing when idle."""
+    try:
+        if os.environ.get("AUTOPULL_AGENT") or not esc_dir().exists():
+            return
+        pending = [r for r in records() if r["status"] == "open"]
+        done = [r for r in records() if r["status"] == "auto-applied" and not r.get("notified")]
+        if not pending and not done:
+            return
+        tool = HERE / "autopull"
+        short, detail = [], []
+        if pending:
+            short.append(f"{len(pending)} conflict(s) need you: "
+                         + ", ".join(f"#{r['id']} {Path(r['repo']).name}" for r in pending))
+            for r in pending:
+                wt = worktree_path(Path(r["repo"]))
+                detail.append(f"- #{r['id']} {r['repo']}: {r.get('reason')}. "
+                              + " ".join((r.get("notes") or [])[-2:])
+                              + (f" Worktree with the merge in progress: {wt}"
+                                 if wt.exists() else " No worktree; resolve by hand."))
+        if done:
+            short.append(f"{len(done)} conflict(s) resolved automatically: "
+                         + ", ".join(f"#{r['id']} {Path(r['repo']).name}" for r in done))
+            for r in done:
+                detail.append(f"- #{r['id']} {r['repo']}: resolved and applied. "
+                              + " ".join((r.get("notes") or [])[-1:]))
+        context = (
+            "autopull (automatic git pulls on this machine) reports:\n" + "\n".join(detail)
+            + f"\n\nAt the start of your first reply, tell the user about this in one or two "
+            f"sentences. For records that need them, offer to show the reports "
+            f"(`{tool} show N`). To resolve one, ask the user what they want kept, edit the "
+            f"files in that record's worktree accordingly (never the user's checkout), then "
+            f"run `{tool} apply N`, which applies the worktree's contents after the automatic "
+            f"checks. If the resolver already proposed a full resolution, `apply N` with no "
+            f"edits applies that. `{tool} discard N` means the user will resolve it by hand. "
+            f"Run apply or discard only on the user's explicit answer. Automatically resolved "
+            f"records need no action; mention them only.")
+        print(json.dumps({
+            "systemMessage": "autopull: " + "; ".join(short) + f" (autopull list)",
+            "hookSpecificOutput": {"hookEventName": "SessionStart",
+                                   "additionalContext": context},
+        }))
+        for r in done:
+            r["notified"] = True
+            save_record(r)
+    except Exception:
+        return
+
+
+def main():
+    if os.environ.get("AUTOPULL_DISABLE") == "1":
+        return 0
+    parser = argparse.ArgumentParser(prog="autopull", description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("run", help="pull one or more repositories")
+    p.add_argument("repos", nargs="+")
+    sub.add_parser("list", help="records waiting for you or newly resolved")
+    for name in ("show", "apply", "discard"):
+        p = sub.add_parser(name)
+        p.add_argument("id", type=int)
+    sub.add_parser("hook", help="Claude Code SessionStart hook")
+    args = parser.parse_args()
+    if args.cmd == "run":
+        status = 0
+        for repo in args.repos:
+            try:
+                status |= run(repo)
+            except GitError as err:
+                log(f"{repo}: {err}")
+                status = 1
+        return status
+    {"list": cmd_list, "show": cmd_show, "apply": cmd_apply,
+     "discard": cmd_discard, "hook": cmd_hook}[args.cmd](args)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

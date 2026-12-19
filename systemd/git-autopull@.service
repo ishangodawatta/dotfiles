@@ -1,0 +1,14 @@
+[Unit]
+Description=autopull: keep ~/src/%i up to date
+After=network-online.target
+
+[Service]
+Type=oneshot
+Environment="GIT_SSH_COMMAND=ssh -o BatchMode=yes -o ConnectTimeout=20"
+Environment=GIT_TERMINAL_PROMPT=0
+# claude lives in ~/.local/bin; systemd's default PATH does not include it.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 %h/src/dotfiles/autopull/autopull run %h/src/%i
+# Agent runs can take a while; the timer never starts a second run meanwhile.
+TimeoutStartSec=3h
+Nice=10

@@ -165,6 +165,49 @@ Claude Code calls it from the shared vault `settings.json`; for Codex add it as
 a `SessionStart` hook in `~/.codex/hooks.json` with `--agent codex`. Tests:
 `python3 agent-hooks/test_session_start_context.py`.
 
+## Automatic pulls with conflict resolution (Linux)
+
+`autopull/autopull` keeps checkouts under `~/src` up to date unattended.
+`./setup-autopull.sh [repo...]` (default `dotfiles obsidian`) links it to
+`~/.local/bin/autopull` and enables a systemd user timer per repository
+(`systemd/git-autopull@.timer`, every 5 minutes). Each run:
+
+1. Fetches; stops if the checkout already contains upstream.
+2. Snapshots uncommitted work (tracked edits and untracked, non-ignored files)
+   as a commit with a temporary index, without touching the checkout.
+3. Merges in memory (`git merge-tree`). A clean merge that passes the
+   automatic checks is applied with no agent involved.
+4. Otherwise a resolver (`claude -p`, editing only a worktree under
+   `~/.local/state/autopull/work/`) merges, the automatic checks run, and an
+   independent read-only reviewer checks the result. A rejection gets one
+   retry with the reviewer's findings; a second rejection, a resolver that
+   declines, or failed checks escalate.
+5. Applies by moving the branch to upstream and writing the merged files, so
+   local work stays uncommitted on top (staged changes come back unstaged).
+   The pre-apply state is kept as `refs/autopull/backup/<time>`.
+
+Automatic checks: no conflict markers; JSON, Python and Markdown front matter
+that parsed on either side still parse; no file both sides keep is deleted; no
+local or upstream change dropped by a deletion; no file under half the size of
+both sides. It never commits to your branch, rebases or pushes. Local commits
+that are not on upstream escalate without agents.
+
+Escalations are records under `~/.local/state/autopull/escalations/`. The
+shared Claude Code `SessionStart` hook runs `autopull hook`, which shows a line
+when something waits and tells the session, so Claude raises it in its first
+reply. To act yourself: `autopull list`, `autopull show N`, `autopull apply N`
+(applies the record's worktree as it stands, after the checks, so edit it
+first to choose what to keep) and `autopull discard N` (you will resolve it by
+hand). A record is not retried until the checkout or upstream changes; it is
+superseded automatically if the situation resolves itself.
+
+Agents run with hooks and MCP servers off, a tool allowlist without `push`,
+`reset`, `commit` or `stash`, and caps on turns, time and spend
+(`AUTOPULL_BUDGET_USD`, default 5 per agent run). `AUTOPULL_MODEL` picks the
+model (default `opus`); `AUTOPULL_DISABLE=1` turns autopull off. Logs:
+`journalctl --user -u 'git-autopull@*'`. Tests (stubbed agents, no model
+calls): `python3 autopull/test_autopull.py`.
+
 ## AI tooling (Claude Code, OpenAI Codex)
 
 Both Claude Code and Codex CLI are configured via an Obsidian vault at `~/src/obsidian/projects/agents/`. The setup scripts symlink the vault contents into `~/.claude/`, `~/.codex/`, and `~/.agents/` so all AI config (instructions, settings, skills, per-project memory) lives in one private location instead of being committed to this repo.
