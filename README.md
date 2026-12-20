@@ -87,9 +87,20 @@ commit. The XPS reads the pushed vault for the chears-agent context copy.
 Install or reinstall with `./setup-vault-autopush.sh`; the template is
 [`launchagents/local.vault-autopush.plist`](launchagents/local.vault-autopush.plist).
 
-- It rebases onto other machines' pushes and never force-pushes.
-- On a conflict, or while a merge or rebase is in progress, it stops and keeps
-  the local commit; resolve by hand and the next run continues.
+- It first runs [autopull](#automatic-pulls-with-conflict-resolution)
+  on the vault, which merges other machines' pushes underneath the uncommitted
+  notes (agents resolve conflicts), then commits and pushes. The commit is
+  always on top of upstream; it never rebases or force-pushes.
+- While autopull waits for you on a conflict, nothing is committed or pushed.
+  The shared Claude Code `SessionStart` hook reports it, or run `autopull list`.
+- If the push is refused because another machine pushed meanwhile, the
+  auto-commit is undone (soft reset, files untouched) and the next run merges
+  and retries. Unpushed auto-sync commits left by older versions of the script
+  are undone the same way; other local commits are left alone and reported.
+- While a merge or rebase is in progress, it does nothing.
+- `setup-vault-autopush.sh` refuses to install unless git 2.40 or newer and
+  python3 3.8 or newer are on the job's `PATH` (`~/.local/bin`, Homebrew,
+  then the system); `brew install git` if Apple's git is older.
 - iCloud placeholders (`*.icloud`) are never committed.
 - Log: `~/Library/Logs/vault-autopush.log` (trimmed to the last 500 lines).
 
@@ -165,9 +176,10 @@ Claude Code calls it from the shared vault `settings.json`; for Codex add it as
 a `SessionStart` hook in `~/.codex/hooks.json` with `--agent codex`. Tests:
 `python3 agent-hooks/test_session_start_context.py`.
 
-## Automatic pulls with conflict resolution (Linux)
+## Automatic pulls with conflict resolution
 
-`autopull/autopull` keeps checkouts under `~/src` up to date unattended.
+`autopull/autopull` keeps checkouts under `~/src` up to date unattended. On the
+Mac the vault job runs it (see above); on Linux
 `./setup-autopull.sh [repo...]` (default `dotfiles obsidian`) links it to
 `~/.local/bin/autopull` and enables a systemd user timer per repository
 (`systemd/git-autopull@.timer`, every 5 minutes). Each run:
@@ -198,7 +210,9 @@ when something waits and tells the session, so Claude raises it in its first
 reply. To act yourself: `autopull list`, `autopull show N`, `autopull apply N`
 (applies the record's worktree as it stands, after the checks, so edit it
 first to choose what to keep) and `autopull discard N` (you will resolve it by
-hand). A record is not retried until the checkout or upstream changes; it is
+hand). A record is not retried until upstream or your copies of the files
+upstream changed are different; edits to other files merge on top when it is
+applied, so they neither restart the agents nor block `apply`. A record is
 superseded automatically if the situation resolves itself.
 
 Agents run with hooks and MCP servers off, a tool allowlist without `push`,
@@ -206,7 +220,9 @@ Agents run with hooks and MCP servers off, a tool allowlist without `push`,
 (`AUTOPULL_BUDGET_USD`, default 5 per agent run). `AUTOPULL_MODEL` picks the
 model (default `opus`); `AUTOPULL_DISABLE=1` turns autopull off. Logs:
 `journalctl --user -u 'git-autopull@*'`. Tests (stubbed agents, no model
-calls): `python3 autopull/test_autopull.py`.
+calls): `python3 autopull/test_autopull.py` and
+`python3 autopull/test_vault_autopush.py`. Needs git 2.40 or newer and Python
+3.8 or newer.
 
 ## AI tooling (Claude Code, OpenAI Codex)
 

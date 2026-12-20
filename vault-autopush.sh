@@ -5,15 +5,25 @@
 # installed by setup-vault-autopush.sh) so other machines, including the
 # chears-agent context copy on the XPS, see notes soon after they are written.
 #
-# Safe to run by hand. It does nothing while a merge or rebase is in progress,
-# never force-pushes, and leaves a local commit in place if the pull or push
-# fails; the next run retries.
+# Order: bring the checkout up to date with autopull first (it merges other
+# machines' pushes underneath the uncommitted notes, with agents resolving
+# conflicts), then commit, then push. The commit is therefore always on top of
+# upstream. If the push is refused because another machine pushed meanwhile,
+# the auto-commit is undone (soft reset, files untouched) and the next run
+# goes through autopull again. While autopull is waiting for the user on a
+# conflict, nothing is committed or pushed; see `autopull list`.
+#
+# Safe to run by hand. It does nothing while a merge or rebase is in progress
+# and never force-pushes.
 
 set -uo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VAULT="${VAULT_DIR:-$HOME/src/obsidian}"
 LOG="${VAULT_AUTOPUSH_LOG:-$HOME/Library/Logs/vault-autopush.log}"
 LOCK="${TMPDIR:-/tmp}/vault-autopush.lock"
+AUTOPULL="${AUTOPULL_BIN:-$SCRIPT_DIR/autopull/autopull}"
+AUTO_SUBJECT="chore: auto-sync vault"
 
 log() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*" >> "$LOG"; }
 
@@ -47,12 +57,43 @@ for marker in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD; do
     fi
 done
 
+branch=$(git rev-parse --abbrev-ref HEAD)
+upstream="origin/$branch"
+if ! git fetch -q origin >> "$LOG" 2>&1; then
+    log "error: fetch failed; next run retries"
+    exit 1
+fi
+
+# Earlier versions of this script could leave unpushed auto-sync commits behind
+# when upstream moved. Turn those back into uncommitted work so autopull can
+# merge them; any other local commit is left alone and autopull reports it.
+if ! git merge-base --is-ancestor "$upstream" HEAD; then
+    ahead=$(git log --format=%s "$upstream..HEAD")
+    if [ -n "$ahead" ] && ! printf '%s\n' "$ahead" | grep -qv "^$AUTO_SUBJECT ("; then
+        git reset -q --soft "$(git merge-base HEAD "$upstream")"
+        log "undid $(printf '%s\n' "$ahead" | wc -l | tr -d ' ') unpushed auto-sync commit(s) so they can be merged"
+    fi
+fi
+
+if [ -x "$AUTOPULL" ]; then
+    "$AUTOPULL" run "$VAULT" >> "$LOG" 2>&1 || log "error: autopull failed (see lines above)"
+else
+    log "error: autopull not found at $AUTOPULL"
+fi
+
+if ! git merge-base --is-ancestor "$upstream" HEAD; then
+    log "not up to date with $upstream (autopull list shows anything waiting); not committing"
+    exit 0
+fi
+
 # iCloud placeholders for files not downloaded on this Mac are not notes.
 git add -A -- . ':(exclude)*.icloud' ':(exclude).*.icloud' >> "$LOG" 2>&1
 
+committed=""
 if ! git diff --cached --quiet; then
     count=$(git diff --cached --name-only | wc -l | tr -d ' ')
-    if git commit -q -m "chore: auto-sync vault ($count files)" >> "$LOG" 2>&1; then
+    if git commit -q -m "$AUTO_SUBJECT ($count files)" >> "$LOG" 2>&1; then
+        committed=$(git rev-parse HEAD)
         log "committed $count files"
     else
         log "error: commit failed"
@@ -60,18 +101,16 @@ if ! git diff --cached --quiet; then
     fi
 fi
 
-branch=$(git rev-parse --abbrev-ref HEAD)
-if ! git pull -q --rebase origin "$branch" >> "$LOG" 2>&1; then
-    git rebase --abort >> "$LOG" 2>&1
-    log "error: pull --rebase failed (conflict?); local commits kept, resolve by hand"
-    exit 1
-fi
-
-if [ -n "$(git rev-list "origin/$branch..HEAD" 2>/dev/null)" ]; then
+if [ -n "$(git rev-list "$upstream..HEAD" 2>/dev/null)" ]; then
     if git push -q origin "$branch" >> "$LOG" 2>&1; then
         log "pushed $(git rev-parse --short HEAD)"
     else
-        log "error: push failed; next run retries"
+        if [ -n "$committed" ] && [ "$(git rev-parse HEAD)" = "$committed" ]; then
+            git reset -q --soft HEAD~1
+            log "error: push refused; auto-commit undone, next run merges and retries"
+        else
+            log "error: push failed; next run retries"
+        fi
         exit 1
     fi
 fi
