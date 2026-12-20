@@ -252,8 +252,12 @@ class AutopullTest(unittest.TestCase):
         self.autopull("discard", str(rec["id"]))
         self.run_pull()
         self.assertEqual(len(self.agent_calls()), 1)
-        # A new local edit is a new situation: autopull tries again.
+        # An unrelated edit does not change the conflict: still no retry.
         self.write(self.repo, "keep.txt", "changed\n")
+        self.run_pull()
+        self.assertEqual(len(self.agent_calls()), 1)
+        # Editing the conflicted file is a new situation: autopull tries again.
+        self.write(self.repo, "a.md", "# Notes\n\nline one LOCAL v2\nline two\nline three\n")
         self.set_plan(resolver=[{"verdict": "escalate"}], reviewer=[])
         self.run_pull()
         self.assertEqual(len(self.agent_calls()), 2)
@@ -307,19 +311,48 @@ class AutopullTest(unittest.TestCase):
         self.assertEqual(self.agent_calls(), [])
         self.assertEqual(self.records()[-1]["reason"], "local commits are not on upstream")
 
-    def test_edit_during_resolution_is_not_overwritten(self):
+    def test_unrelated_edit_during_resolution_is_kept(self):
         self.write(self.repo, "a.md", "# Notes\n\nline one LOCAL\nline two\nline three\n")
-        self.push_upstream({"a.md": "# Notes\n\nline one UPSTREAM\nline two\nline three\n"})
-        # The stub also edits the user's checkout, as if they kept working.
+        up = self.push_upstream({"a.md": "# Notes\n\nline one UPSTREAM\nline two\nline three\n"})
+        # The stub also edits another file in the user's checkout, as if they kept working.
         self.set_plan(resolver=[{"files": {"a.md": "# Notes\n\nline one BOTH\nline two\nline three\n",
                                            str(self.repo / "keep.txt"): "edited meanwhile\n"}}],
+                      reviewer=[{"verdict": "approve"}])
+        self.run_pull()
+        self.assertEqual(self.head(), up)
+        self.assertEqual((self.repo / "keep.txt").read_text(), "edited meanwhile\n")
+        self.assertIn("BOTH", (self.repo / "a.md").read_text())
+        self.assertEqual(self.records()[-1]["status"], "auto-applied")
+
+    def test_overlapping_edit_during_resolution_is_not_overwritten(self):
+        self.write(self.repo, "a.md", "# Notes\n\nline one LOCAL\nline two\nline three\n")
+        self.push_upstream({"a.md": "# Notes\n\nline one UPSTREAM\nline two\nline three\n"})
+        later = "# Notes\n\nline one LOCAL, edited again\nline two\nline three\n"
+        self.set_plan(resolver=[{"files": {"a.md": "# Notes\n\nline one BOTH\nline two\nline three\n",
+                                           str(self.repo / "a.md"): later}}],
                       reviewer=[{"verdict": "approve"}])
         base = self.head()
         self.run_pull()
         self.assertEqual(self.head(), base)
-        self.assertEqual((self.repo / "keep.txt").read_text(), "edited meanwhile\n")
-        self.assertIn("LOCAL", (self.repo / "a.md").read_text())
+        self.assertEqual((self.repo / "a.md").read_text(), later)
         self.assertEqual(self.records()[-1]["status"], "superseded")
+
+    def test_unrelated_edits_do_not_restart_agents_while_escalated(self):
+        self.write(self.repo, "a.md", "# Notes\n\nline one LOCAL\nline two\nline three\n")
+        up = self.push_upstream({"a.md": "# Notes\n\nline one UPSTREAM\nline two\nline three\n"})
+        self.set_plan(resolver=[{"verdict": "escalate"}], reviewer=[])
+        self.run_pull()
+        rec = self.records()[-1]
+        self.write(self.repo, "new-note.md", "written while waiting\n")
+        self.run_pull()
+        self.assertEqual(len(self.agent_calls()), 1)
+        self.assertEqual(self.records()[-1]["status"], "open")
+        # Applying the user's choice keeps the note written meanwhile.
+        wt = next((self.root / "state" / "work").iterdir())
+        (wt / "a.md").write_text("# Notes\n\nline one UPSTREAM\nline two\nline three\n")
+        self.autopull("apply", str(rec["id"]))
+        self.assertEqual(self.head(), up)
+        self.assertEqual((self.repo / "new-note.md").read_text(), "written while waiting\n")
 
     def test_interrupted_run_is_retried(self):
         self.write(self.repo, "a.md", "# Notes\n\nline one LOCAL\nline two\nline three\n")

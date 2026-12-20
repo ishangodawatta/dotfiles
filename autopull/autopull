@@ -326,6 +326,41 @@ def apply(repo, branch, base, upstream, expected_tree, result_tree):
     return None
 
 
+def apply_resolution(repo, branch, base, upstream, local, local_tree, result):
+    """Apply an agreed resolution (commit `result`, made from the snapshot
+    `local`). Local edits made since the snapshot are merged on top of the
+    resolution; if they overlap it, nothing is applied. Returns an error or None."""
+    if out(repo, "rev-parse", "HEAD") != base:
+        return "HEAD moved since the snapshot"
+    now_commit, now_tree = snapshot(repo, base)
+    final = tree_of(repo, result)
+    if now_tree != local_tree:
+        merged = git(repo, "merge-tree", "--write-tree", f"--merge-base={local}",
+                     result, now_commit, check=False)
+        if merged.returncode != 0:
+            return "local files changed since the snapshot, overlapping the resolution"
+        final = merged.stdout.decode().split("\n", 1)[0].strip()
+        problems = checks(repo, base, upstream, now_commit, final)
+        if problems:
+            return "local files changed since the snapshot: " + "; ".join(problems)
+    return apply(repo, branch, base, upstream, now_tree, final)
+
+
+def fingerprint_of(repo, base, upstream, local):
+    """What decides the merge: base, upstream and the local versions of the
+    files upstream changed. Local edits elsewhere merge cleanly, so they do not
+    start agents again while an escalation waits."""
+    paths = sorted(changed(repo, base, upstream))
+    listing = out(repo, "ls-tree", "-r", local, "--", *paths) if paths else ""
+    digest = out(repo, "hash-object", "--stdin", input=listing.encode())
+    return f"{base}:{upstream}:{digest}"
+
+
+def git_too_old():
+    found = re.search(r"(\d+)\.(\d+)", out(".", "--version"))
+    return not found or (int(found[1]), int(found[2])) < (2, 40)
+
+
 # ---------------------------------------------------------------- agents
 
 def run_agent(role, prompt, schema, cwd, tools, timeout, turns, report):
@@ -448,6 +483,9 @@ def resolve_with_agents(repo, branch, base, upstream, local, rec_dir, pre_proble
 
 def run(repo):
     repo = Path(repo).resolve()
+    if git_too_old():
+        log(f"{repo}: needs git 2.40 or newer ({out('.', '--version')}); skipping")
+        return 1
     with Lock(repo) as lock:
         if lock is None:
             log(f"{repo}: another run holds the lock")
@@ -490,7 +528,7 @@ def run_locked(repo):
         return 0
 
     local, local_tree = snapshot(repo, base)
-    fingerprint = f"{base}:{upstream}:{local_tree}"
+    fingerprint = fingerprint_of(repo, base, upstream, local)
     pending = open_record(repo)
     if pending and pending.get("fingerprint") == fingerprint:
         return 0  # waiting for the user
@@ -544,7 +582,7 @@ def run_locked(repo):
         result, outcome, notes = None, "error", [str(err)]
     rec.update(result=result, outcome=outcome, notes=notes)
     if outcome == "approved":
-        err = apply(repo, branch, base, upstream, local_tree, tree_of(repo, result))
+        err = apply_resolution(repo, branch, base, upstream, local, local_tree, result)
         if not err:
             rec.update(status="auto-applied", closed=now())
             save_record(rec)
@@ -554,7 +592,7 @@ def run_locked(repo):
             log(f"{repo}: conflict resolved and applied (record {rec['id']})")
             return 0
         rec["notes"].append(f"apply refused: {err}")
-        if "changed since the snapshot" in err or "HEAD moved" in err:
+        if "since the snapshot" in err:
             rec.update(status="superseded", closed=now())
             save_record(rec)
             state.pop("fingerprint", None)
@@ -667,8 +705,8 @@ def cmd_apply(args):
             sys.exit("autopull: not applied; the result in "
                      f"{worktree_path(repo)} fails the checks:\n  " + "\n  ".join(problems))
         rec["result"] = result
-        err = apply(repo, rec["branch"], rec["base"], rec["upstream"], rec["local_tree"],
-                    tree_of(repo, result))
+        err = apply_resolution(repo, rec["branch"], rec["base"], rec["upstream"],
+                               rec["local"], rec["local_tree"], result)
         if err:
             sys.exit(f"autopull: not applied: {err}. Discard it and let the next run retry.")
         rec.update(status="applied", closed=now(), notified=True)
