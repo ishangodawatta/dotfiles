@@ -70,6 +70,11 @@ sed -e "s#__LAUNCHER__#$LAUNCHER#" \
     -e "s#__LOGDIR__#$LOGDIR#" \
     "$SCRIPT_DIR/launchagents/$LABEL.plist" > "$PLIST"
 
+# Note where the log ends, so the check below reads only this run's lines.
+LOG="$LOGDIR/vault-autopush.log"
+log_start=$(wc -c < "$LOG" 2>/dev/null || echo 0)
+log_start=${log_start//[[:space:]]/}
+
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
@@ -77,11 +82,13 @@ echo "Installed $LABEL (every 15 minutes, and at login)."
 if [ "$launcher_new" -eq 1 ]; then
   echo "Installed a new launcher build: $LAUNCHER"
 fi
-echo "Log: $LOGDIR/vault-autopush.log"
+echo "Log: $LOG"
 
 # The job runs at load. Wait for that first run and report whether macOS let
-# it into the vault.
+# it into the vault. A fresh job counts its runs from zero, so "runs = 1" and
+# not running means the first run has finished, however quickly.
 job="gui/$(id -u)/$LABEL"
+info=""
 for _ in $(seq 1 60); do
   sleep 2
   info=$(launchctl print "$job" 2>/dev/null) || continue
@@ -96,11 +103,26 @@ case "$info" in
   *"state = running"*)
     echo "The first run is still going (agents may be resolving a conflict); see the log."
     exit 0 ;;
+  *"runs = "[1-9]*) ;;
+  *)
+    echo "The job did not start within 2 minutes. Check: launchctl print $job" >&2
+    exit 1 ;;
 esac
+
+# This run's log lines. If the script trimmed the log meanwhile, the offset no
+# longer applies; fall back to the last lines.
+log_now=$(wc -c < "$LOG" 2>/dev/null || echo 0)
+log_now=${log_now//[[:space:]]/}
+if [ "$log_now" -ge "$log_start" ]; then
+  run_log=$(tail -c +"$((log_start + 1))" "$LOG" 2>/dev/null || true)
+else
+  run_log=$(tail -n 5 "$LOG" 2>/dev/null || true)
+fi
+
 exit_code=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*last exit code = //p' | head -n 1)
 if [ "$exit_code" = "0" ]; then
   echo "First run succeeded. It logs only when it commits, pushes or waits; see the log."
-elif tail -n 5 "$LOGDIR/vault-autopush.log" 2>/dev/null | grep -q 'Operation not permitted'; then
+elif printf '%s\n' "$run_log" | grep -q 'Operation not permitted'; then
   cat <<EOF
 
 macOS refused the job access to the vault. Give the launcher Full Disk Access:
@@ -112,7 +134,7 @@ EOF
   open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles" 2>/dev/null || true
   exit 1
 else
-  echo "The first run failed (exit code ${exit_code:-unknown}). Last log lines:" >&2
-  tail -n 5 "$LOGDIR/vault-autopush.log" >&2 2>/dev/null || true
+  echo "The first run failed (exit code ${exit_code:-unknown}). Its log lines:" >&2
+  printf '%s\n' "${run_log:-(none)}" >&2
   exit 1
 fi
