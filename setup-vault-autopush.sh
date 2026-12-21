@@ -34,7 +34,37 @@ fi
 
 mkdir -p "$LOGDIR" "$(dirname "$PLIST")"
 
-sed -e "s#__SCRIPT__#$SCRIPT_DIR/vault-autopush.sh#" \
+# The job starts a small launcher rather than /bin/bash, so that Full Disk
+# Access (needed for a vault in iCloud Drive) can go to that one program; see
+# launchagents/vault-autopush-launcher.c. The installed copy is replaced only
+# when the build differs, because a new build loses the macOS grant.
+# -Wl,-S drops the debug map, which records the temporary build path and
+# would otherwise make every build differ.
+LAUNCHER="$HOME/.local/libexec/vault-autopush-launcher"
+SCRIPT="$SCRIPT_DIR/vault-autopush.sh"
+case "$SCRIPT" in
+  *[\"\\]*) echo "Cannot build the launcher for a path containing \" or \\: $SCRIPT" >&2; exit 1 ;;
+esac
+if ! command -v cc >/dev/null || ! cc --version >/dev/null 2>&1; then
+  echo "Building the launcher needs a C compiler. Install one with: xcode-select --install" >&2
+  exit 1
+fi
+build_dir=$(mktemp -d)
+trap 'rm -rf "$build_dir"' EXIT
+cc -O2 -Wall -Wextra -Werror -Wl,-S \
+   -DVAULT_AUTOPUSH_SCRIPT="\"$SCRIPT\"" \
+   -o "$build_dir/vault-autopush-launcher" \
+   "$SCRIPT_DIR/launchagents/vault-autopush-launcher.c"
+codesign --force --sign - --identifier "$LABEL" "$build_dir/vault-autopush-launcher"
+if cmp -s "$build_dir/vault-autopush-launcher" "$LAUNCHER"; then
+  launcher_new=0
+else
+  mkdir -p "$(dirname "$LAUNCHER")"
+  install -m 0755 "$build_dir/vault-autopush-launcher" "$LAUNCHER"
+  launcher_new=1
+fi
+
+sed -e "s#__LAUNCHER__#$LAUNCHER#" \
     -e "s#__HOME__#$HOME#" \
     -e "s#__VAULT__#$VAULT#" \
     -e "s#__LOGDIR__#$LOGDIR#" \
@@ -44,5 +74,45 @@ launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
 echo "Installed $LABEL (every 15 minutes, and at login)."
+if [ "$launcher_new" -eq 1 ]; then
+  echo "Installed a new launcher build: $LAUNCHER"
+fi
 echo "Log: $LOGDIR/vault-autopush.log"
-echo "Run now: launchctl kickstart gui/$(id -u)/$LABEL"
+
+# The job runs at load. Wait for that first run and report whether macOS let
+# it into the vault.
+job="gui/$(id -u)/$LABEL"
+for _ in $(seq 1 60); do
+  sleep 2
+  info=$(launchctl print "$job" 2>/dev/null) || continue
+  case "$info" in
+    *"state = running"*) continue ;;
+  esac
+  case "$info" in
+    *"runs = "[1-9]*) break ;;
+  esac
+done
+case "$info" in
+  *"state = running"*)
+    echo "The first run is still going (agents may be resolving a conflict); see the log."
+    exit 0 ;;
+esac
+exit_code=$(printf '%s\n' "$info" | sed -n 's/^[[:space:]]*last exit code = //p' | head -n 1)
+if [ "$exit_code" = "0" ]; then
+  echo "First run succeeded. It logs only when it commits, pushes or waits; see the log."
+elif tail -n 5 "$LOGDIR/vault-autopush.log" 2>/dev/null | grep -q 'Operation not permitted'; then
+  cat <<EOF
+
+macOS refused the job access to the vault. Give the launcher Full Disk Access:
+  System Settings > Privacy & Security > Full Disk Access > +
+  then press Cmd-Shift-G, paste the path below and choose Open:
+  $LAUNCHER
+Then run: launchctl kickstart $job
+EOF
+  open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles" 2>/dev/null || true
+  exit 1
+else
+  echo "The first run failed (exit code ${exit_code:-unknown}). Last log lines:" >&2
+  tail -n 5 "$LOGDIR/vault-autopush.log" >&2 2>/dev/null || true
+  exit 1
+fi

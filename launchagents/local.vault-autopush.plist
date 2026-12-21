@@ -6,8 +6,7 @@
   <string>local.vault-autopush</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/bin/bash</string>
-    <string>__SCRIPT__</string>
+    <string>__LAUNCHER__</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

@@ -104,6 +104,28 @@ Install or reinstall with `./setup-vault-autopush.sh`; the template is
 - iCloud placeholders (`*.icloud`) are never committed.
 - Log: `~/Library/Logs/vault-autopush.log` (trimmed to the last 500 lines).
 
+**Full Disk Access (vault in iCloud Drive).** macOS refuses background jobs
+access to iCloud Drive, and a job cannot show the permission prompt; the log
+then shows `fatal: Unable to read current working directory: Operation not
+permitted`. So the job does not start `/bin/bash` directly but a small launcher,
+[`launchagents/vault-autopush-launcher.c`](launchagents/vault-autopush-launcher.c),
+which runs `vault-autopush.sh` as its child; macOS attributes the job's file
+access, including git, autopull and claude, to the launcher. Setup compiles it
+(needs the Xcode command line tools), signs it ad hoc and installs it as
+`~/.local/libexec/vault-autopush-launcher`, then waits for the first run. On
+"Operation not permitted" it opens the settings pane and prints the path:
+
+1. System Settings > Privacy & Security > Full Disk Access > **+**.
+2. Press Cmd-Shift-G, paste `~/.local/libexec/vault-autopush-launcher`, Open.
+3. `launchctl kickstart gui/$(id -u)/local.vault-autopush` and check the log.
+
+This is needed once per Mac. The grant is tied to the exact build: setup
+replaces the installed launcher only when a fresh build differs (a change to
+the C file or to the dotfiles path), and then the grant must be given again.
+The launcher only ever runs the script path compiled into it, but anything that
+can edit `vault-autopush.sh` gets the same access; that is the user's own
+account, as with Terminal.
+
 ## Shared Git hooks
 
 `git-hooks/` holds hooks that run in every repository once

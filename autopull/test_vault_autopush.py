@@ -7,9 +7,12 @@ Agents are the stub from test_autopull, so no model is called.
 
 import json
 import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -177,6 +180,61 @@ class VaultAutopushTest(unittest.TestCase):
         hook.unlink()
         self.assertEqual(self.autopush().returncode, 0, self.logtext())
         self.assertEqual(self.remote_file("new.md"), "hello\n")
+
+
+LAUNCHER_SRC = HERE.parent / "launchagents" / "vault-autopush-launcher.c"
+
+
+@unittest.skipUnless(shutil.which("cc"), "needs a C compiler")
+class LauncherTest(unittest.TestCase):
+    """The launcher built with a stand-in script path, as setup does."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.script = self.root / "stand-in.sh"
+        self.out = self.root / "out"
+        self.launcher = self.root / "launcher"
+        subprocess.run(["cc", "-O2", "-Wall", "-Wextra", "-Werror",
+                        f'-DVAULT_AUTOPUSH_SCRIPT="{self.script}"',
+                        "-o", str(self.launcher), str(LAUNCHER_SRC)], check=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_with(self, body, **kw):
+        self.script.write_text(body)
+        env = dict(os.environ, OUT=str(self.out), VAULT_DIR="/some/vault")
+        return subprocess.Popen([str(self.launcher)], env=env, **kw)
+
+    def test_runs_the_script_with_bash_and_the_job_environment(self):
+        proc = self.run_with('echo "$BASH_VERSION|$VAULT_DIR|$0" > "$OUT"\n')
+        self.assertEqual(proc.wait(timeout=10), 0)
+        bash_version, vault, script = self.out.read_text().strip().split("|")
+        self.assertTrue(bash_version)
+        self.assertEqual(vault, "/some/vault")
+        self.assertEqual(script, str(self.script))
+
+    def test_returns_the_script_exit_code(self):
+        self.assertEqual(self.run_with("exit 3\n").wait(timeout=10), 3)
+
+    def test_script_runs_as_a_child_not_in_place(self):
+        proc = self.run_with('echo "$PPID" > "$OUT"\n')
+        self.assertEqual(proc.wait(timeout=10), 0)
+        self.assertEqual(int(self.out.read_text()), proc.pid)
+
+    def test_sigterm_is_passed_to_the_script(self):
+        proc = self.run_with(
+            "trap 'echo term > \"$OUT\"; exit 7' TERM\n"
+            'echo ready > "$OUT"\n'
+            "while :; do sleep 0.1; done\n")
+        deadline = time.monotonic() + 10
+        while not (self.out.exists() and self.out.read_text() == "ready\n"):
+            self.assertLess(time.monotonic(), deadline, "script did not start")
+            time.sleep(0.05)
+        proc.send_signal(signal.SIGTERM)
+        self.assertEqual(proc.wait(timeout=10), 7)
+        self.assertEqual(self.out.read_text(), "term\n")
 
 
 if __name__ == "__main__":
