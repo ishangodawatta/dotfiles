@@ -79,6 +79,27 @@ To stop scheduling backups, run
 `window-save-state = always` in the Ghostty config if returning to native layout
 restoration. Existing local snapshots are left available.
 
+## Local model storage
+
+Model weights live under `~/src/models`, and each tool is pointed there through
+its own location setting rather than through symlinks:
+
+| Tool | Setting | Location |
+|---|---|---|
+| Hugging Face (`hf`, `huggingface_hub`) and llama.cpp `-hf` | `HF_HUB_CACHE` in [`.zprofile`](.zprofile) | `~/src/models/huggingface/hub` |
+| Ollama server | `OLLAMA_MODELS` in [`launchagents/local.ollama.plist`](launchagents/local.ollama.plist) | `~/src/models/ollama` |
+| Files fetched by hand | `hf download <repo> --local-dir ~/src/models/<org>/<repo>` | `~/src/models/<org>/<repo>` |
+
+- Leave `LLAMA_CACHE` unset: llama.cpp gives it precedence over `HF_HUB_CACHE`,
+  which would put `-hf` downloads in a second cache.
+- `brew services` rewrites its Ollama plist from the formula on every start,
+  dropping added variables, so [`setup-ollama.sh`](setup-ollama.sh) stops that
+  service and runs `ollama serve` from the `local.ollama` LaunchAgent instead,
+  keeping the formula's flash-attention and q8_0 KV-cache settings. Re-run it
+  after reinstalling Ollama; the log is `~/Library/Logs/ollama.log`.
+- Shells and agents started before the `.zprofile` change still use
+  `~/.cache/huggingface/hub` until restarted.
+
 ## Vault auto-push on macOS
 
 `vault-autopush.sh` commits and pushes the Obsidian vault (`~/src/obsidian`)

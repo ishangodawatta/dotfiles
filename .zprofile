@@ -35,5 +35,13 @@ esac
 [[ -n "$_arch_bin" && -d "$_arch_bin" ]] && export PATH="$_arch_bin:$PATH"
 unset _arch_bin
 
+# Local model weights live under ~/src/models; point each tool's own cache
+# setting there. Ollama's server reads OLLAMA_MODELS from its LaunchAgent
+# (setup-ollama.sh); this copy covers a manually started `ollama serve`.
+# llama.cpp's -hf downloads share HF_HUB_CACHE; leave LLAMA_CACHE unset, as it
+# takes precedence and would split them into a second cache.
+export HF_HUB_CACHE="$HOME/src/models/huggingface/hub"
+export OLLAMA_MODELS="$HOME/src/models/ollama"
+
 # API keys
 [ -f "$HOME/src/.keys" ] && source "$HOME/src/.keys"
