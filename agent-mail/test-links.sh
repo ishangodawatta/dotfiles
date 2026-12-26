@@ -22,7 +22,20 @@ assert_links() {
   [[ "$(ls -ld "$config_dir" | cut -c 1-10)" == drwx------ ]] || fail 'configuration directory is not private'
 }
 
-# A new machine needs the guide even before installing the service or vault.
+# Default setup must leave the mailbox and client configuration alone.
+(
+  HOME="$test_root/default"
+  CONFIG_DIRS=(ghostty)
+  link_config_dirs
+  [[ ! -e "$HOME/.config/mcp-agent-mail" ]] || fail 'default setup linked Agent Mail'
+)
+for installer in "$SCRIPT_DIR"/setup-{macos,debian}.sh; do
+  grep -Fq '"${INSTALL_AGENT_MAIL:-false}" == true' "$installer" || fail "missing opt-in in $installer"
+  if grep -Eq 'register-agy|claude mcp .*agent_mail|INSTALL_AGENT_MAIL=' "$installer"; then
+    fail "automatic Agent Mail configuration in $installer"
+  fi
+done
+
 new_config="$test_root/new machine/config"
 link_agent_mail_config "$new_config"
 assert_links "$new_config"

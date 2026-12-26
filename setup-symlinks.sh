@@ -97,7 +97,6 @@ link_config_dirs() {
   if [[ -f "$SCRIPT_DIR/.config/starship.toml" ]]; then
     link_file "$SCRIPT_DIR/.config/starship.toml" "$HOME/.config/starship.toml"
   fi
-  link_agent_mail_config
 }
 
 link_agent_mail_config() {

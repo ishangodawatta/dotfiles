@@ -134,7 +134,6 @@ INSTALL_NODE=false
 INSTALL_CLAUDE_CODE=false
 INSTALL_ANTIGRAVITY_CLI=false
 REGISTER_TODOIST_MCP=false
-INSTALL_AGENT_MAIL=false
 INSTALL_PYENV=false
 INSTALL_PYTHON=false
 INSTALL_LUNAR=false
@@ -824,15 +823,6 @@ if [[ "$INSTALL_CLAUDE_CODE" == true || "$INSTALL_ANTIGRAVITY_CLI" == true ]] ||
   if prompt_yes_no "Register the Todoist MCP server with Claude Code and agy?"; then
     REGISTER_TODOIST_MCP=true
   fi
-fi
-
-# MCP Agent Mail (local coordination server for coding agents)
-if [[ ! -x "$HOME/.local/bin/mcp-agent-mail" ]]; then
-  if prompt_yes_no "Install MCP Agent Mail (local agent coordination server)?"; then
-    INSTALL_AGENT_MAIL=true
-  fi
-else
-  echo "✅ MCP Agent Mail already installed: $("$HOME/.local/bin/mcp-agent-mail" --version 2>/dev/null)"
 fi
 
 # Check Bitwarden CLI
@@ -1740,9 +1730,8 @@ fi
 # release and verify its minisign-signed SHA256SUMS directly.
 #
 # The bearer token lives only in ~/.config/mcp-agent-mail/environment.sh (0600).
-# The LaunchAgent and the shared Codex entry load it through that file and
-# http-headers.sh, so neither the vault nor this repo ever holds the token.
-if [[ "$INSTALL_AGENT_MAIL" == true ]]; then
+# The LaunchAgent reads it locally.
+if [[ "${INSTALL_AGENT_MAIL:-false}" == true && ! -x "$HOME/.local/bin/mcp-agent-mail" ]]; then
   AGENT_MAIL_VERSION="v0.3.40"
   # Release signing key embedded in the upstream install.sh (signing epoch 2).
   AGENT_MAIL_MINISIGN_KEY="RWTQGPeLsnm9G7VFdFWkkcRi3wJK/PqsYxWC+oLNN74W9IjBxRU1Xu70"
@@ -1796,10 +1785,7 @@ if [[ "$INSTALL_AGENT_MAIL" == true ]]; then
       mkdir -p "$HOME/Library/LaunchAgents"
       # Shared mailbox on another machine (see agent-mail/README.md): when the
       # user has copied its token to remote-token, run the SSH tunnel on 8765
-      # instead of the local service so Claude Code and Codex both reach the
-      # shared mailbox via 127.0.0.1:8765 and http-headers.sh.
-      AGENT_MAIL_URL="http://127.0.0.1:8765/mcp/"
-      AGENT_MAIL_HELPER="$AGENT_MAIL_CONFIG/http-headers.sh"
+      # instead of the local service.
       if [[ -f "$AGENT_MAIL_CONFIG/remote-token" ]]; then
         chmod 600 "$AGENT_MAIL_CONFIG/remote-token"
         launchctl bootout "gui/$(id -u)/com.agent-mail" 2>/dev/null || true
@@ -1818,26 +1804,6 @@ if [[ "$INSTALL_AGENT_MAIL" == true ]]; then
         echo "MCP Agent Mail installed and running on 127.0.0.1:8765"
       fi
 
-      # Claude Code runs the helper for each connection, so ~/.claude.json
-      # stores only the helper path. Codex uses the vault-shared entry in
-      # codex-config.toml, which resolves the local helper from $HOME.
-      # An existing entry is left unchanged.
-      if command -v claude >/dev/null 2>&1; then
-        if claude mcp get agent_mail &>/dev/null; then
-          echo "agent_mail MCP server already registered with Claude Code"
-        else
-          claude mcp add-json --scope user agent_mail \
-            "{\"type\":\"http\",\"url\":\"$AGENT_MAIL_URL\",\"headersHelper\":\"$AGENT_MAIL_HELPER\"}"
-        fi
-      fi
-      # Antigravity CLI does not support headersHelper, so register-agy.sh
-      # copies the Authorization header from http-headers.sh into mode-0600
-      # ~/.gemini/config/mcp_config.json without exposing it on argv.
-      if command -v agy >/dev/null 2>&1; then
-        AGENT_MAIL_CONFIG_DIR="$AGENT_MAIL_CONFIG" AGENT_MAIL_URL="$AGENT_MAIL_URL" \
-          "$AGENT_MAIL_SRC/agent-mail/register-agy.sh"
-        echo "agent_mail MCP server registered with agy (mcp_config.json mode 0600)"
-      fi
     else
       echo "MCP Agent Mail download or signature verification failed; nothing installed"
     fi

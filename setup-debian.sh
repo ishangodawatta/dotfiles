@@ -434,16 +434,6 @@ if [[ "$INSTALL_CLAUDE_CODE" == true || "$INSTALL_ANTIGRAVITY_CLI" == true ]] ||
   fi
 fi
 
-# MCP Agent Mail (local coordination server for coding agents)
-INSTALL_AGENT_MAIL=false
-if [[ ! -x "$HOME/.local/bin/mcp-agent-mail" ]]; then
-  if prompt_yes_no "Install MCP Agent Mail (local agent coordination server)?"; then
-    INSTALL_AGENT_MAIL=true
-  fi
-else
-  echo "MCP Agent Mail already installed: $("$HOME/.local/bin/mcp-agent-mail" --version 2>/dev/null)"
-fi
-
 # Check OpenAI Codex CLI
 INSTALL_CODEX=false
 if ! command -v codex &>/dev/null; then
@@ -1775,7 +1765,7 @@ fi
 # minisign-signed SHA256SUMS with apt's minisign, and run it as a systemd user
 # service instead of a LaunchAgent. The bearer token lives only in
 # ~/.config/mcp-agent-mail/environment.sh (0600); the unit sources that file.
-if [[ "$INSTALL_AGENT_MAIL" == true ]]; then
+if [[ "${INSTALL_AGENT_MAIL:-false}" == true && ! -x "$HOME/.local/bin/mcp-agent-mail" ]]; then
   AGENT_MAIL_VERSION="v0.3.40"
   AGENT_MAIL_MINISIGN_KEY="RWTQGPeLsnm9G7VFdFWkkcRi3wJK/PqsYxWC+oLNN74W9IjBxRU1Xu70"
   AGENT_MAIL_SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1834,24 +1824,6 @@ if [[ "$INSTALL_AGENT_MAIL" == true ]]; then
       systemctl --user enable agent-mail.service
       systemctl --user restart agent-mail.service
 
-      # Claude Code runs the helper for each connection, so ~/.claude.json
-      # stores only the helper path, never the token.
-      if command -v claude >/dev/null 2>&1; then
-        if claude mcp get agent_mail &>/dev/null; then
-          echo "agent_mail MCP server already registered with Claude Code"
-        else
-          claude mcp add-json --scope user agent_mail \
-            "{\"type\":\"http\",\"url\":\"http://127.0.0.1:8765/mcp/\",\"headersHelper\":\"$AGENT_MAIL_CONFIG/http-headers.sh\"}"
-        fi
-      fi
-      # Antigravity CLI does not support headersHelper, so register-agy.sh
-      # copies the Authorization header from http-headers.sh into mode-0600
-      # ~/.gemini/config/mcp_config.json without exposing it on argv.
-      if command -v agy >/dev/null 2>&1; then
-        AGENT_MAIL_CONFIG_DIR="$AGENT_MAIL_CONFIG" AGENT_MAIL_URL="http://127.0.0.1:8765/mcp/" \
-          "$AGENT_MAIL_SRC/agent-mail/register-agy.sh"
-        echo "agent_mail MCP server registered with agy (mcp_config.json mode 0600)"
-      fi
       echo "MCP Agent Mail installed and running on 127.0.0.1:8765"
     else
       echo "MCP Agent Mail download or signature verification failed; nothing installed"

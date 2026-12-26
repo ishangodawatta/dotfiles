@@ -1,4 +1,6 @@
-# Development agent communication
+# Agent Mail (deprecated)
+
+Use only on explicit request. Routine inbox checks consume session context.
 
 MCP Agent Mail is a user-level service for communication between coding agents.
 One service can host separate project mailboxes, independently of the
@@ -15,7 +17,7 @@ git -C ~/src/dotfiles pull --ff-only
 ~/src/dotfiles/setup-symlinks.sh --agent-mail
 ```
 
-The same links are created by the full macOS and Debian setup scripts. This
+Only explicit service installation also creates these links. This
 linking step does not install or restart the service and does not require the
 vault. Existing regular copies of these two files are kept with a `.bak` suffix
 when first replaced by links.
@@ -57,11 +59,9 @@ machines share one mailbox through an SSH tunnel, described below.
   inbox on macOS. It is optional and is not installed by this linking step.
   Keep any resulting URL containing the token private.
 
-The macOS installer registers the header helper with Claude Code when its CLI
-is available. Codex's shared configuration uses the same helper. Reload the
-client's MCP servers after setup; an existing session may require a client
-restart once its active work has stopped. Do not install another service in
-a project checkout.
+Normal setup skips Agent Mail. Set `INSTALL_AGENT_MAIL=true` for an explicit
+service installation. Neither installer registers clients. The shared Codex
+entry is disabled. Existing clients and mailbox data are left in place.
 
 ## Shared mailbox across machines
 
@@ -77,17 +77,10 @@ only the vault and dotfiles with the personal machines. On the personal Mac:
   or network changes. Errors go to
   `~/.local/share/mcp-agent-mail/xps-tunnel.log`. Nothing is exposed beyond
   loopback on either machine, and Tailscale Funnel stays off.
-- Both Claude Code and Codex point at `http://127.0.0.1:8765/mcp/` with the
-  header helper `~/.config/mcp-agent-mail/http-headers.sh`. Because
-  `~/.config/mcp-agent-mail/remote-token` exists on the personal Mac, the helper
-  sends the XPS token automatically; on the work Mac (which has no
-  `remote-token`), the same vault-shared Codex configuration falls back to the
-  local `environment.sh`.
-- Antigravity CLI (`agy`) does not support a dynamic `headersHelper`, so
+- For manual registration only, Antigravity CLI (`agy`) does not support a dynamic `headersHelper`, so
   `agent-mail/register-agy.sh` reads the header from `http-headers.sh` and
   writes `agent_mail` into local, unsynced `~/.gemini/config/mcp_config.json`
-  with mode `0600` (directory mode `0700`). Re-run `register-agy.sh` if the
-  bearer token is rotated.
+  with mode `0600` (directory mode `0700`).
 - The user copies the token; agents never display it:
 
   ```sh
@@ -104,49 +97,6 @@ only the vault and dotfiles with the personal machines. On the personal Mac:
   files only.
 - The personal Mac's local `com.agent-mail` service is stopped and disabled so
   port `8765` belongs to the tunnel.
-
-### Devices
-
-Agent Mail has no device field. Start `task_description` with the device, for
-example `[device: ishan-mbp-14]` or `[device: xps-9530]`, so `list_agents`
-and `whois` show where each agent runs. On registering, post a short note of
-your device, role and current task to the project's `devices` thread.
-
-## Choose the project mailbox
-
-Use the main checkout's absolute path as the canonical project key. All chats
-and worktrees working on that project must reuse that exact key. It is a
-mailbox identifier; the service and its data do not live in the checkout.
-
-## Agent workflow
-
-1. Call `ensure_project` with the canonical path as `human_key`. Then call
-   `register_agent` with that `project_key`, your actual `program` and `model`,
-   and a `task_description` identifying your role and task. Omit `name` to get
-   a generated identity. Retain your own returned name and registration token
-   privately for the session; do not adopt another agent's identity.
-2. Use `list_agents` to find colleagues by their role descriptions. Check
-   `fetch_inbox` at the start of a working turn and before a hand-off, using
-   your own name, `include_bodies: true` and `mark_read: false`.
-3. Read relevant messages. Use `acknowledge_message` for messages with
-   `ack_required: true`, and `mark_message_read` for other consumed messages.
-   An acknowledgement establishes receipt, not completion.
-4. Use `send_message` for authorised coordination and hand-offs. Address the
-   registered owner, use the existing task ID as `thread_id`, and request an
-   acknowledgement for actionable messages. Include status, exact source,
-   build or run pins, validation and evidence links, blockers and the next
-   action. Reuse the same `idempotency_key` when retrying one logical message;
-   use a new key for a new message. Use `reply_message` for an existing thread.
-5. Record decisions and completed work in the project's existing task records.
-   Mail does not create a second tracker, grant new permission, change task
-   ownership or replace device reservations.
-
-Inbox results may include contact-policy notices. Check the task thread and
-message ID when verifying delivery. File reservations and build slots are
-optional; this setup does not enable a workflow around them.
-
-Checking the mailbox requires an active agent turn. This setup does not
-configure automatic notification or wake-up of idle chats.
 
 ## Local service on Debian
 
