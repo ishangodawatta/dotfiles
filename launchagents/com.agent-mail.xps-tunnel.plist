@@ -5,13 +5,13 @@
   <key>Label</key>
   <string>com.agent-mail.xps-tunnel</string>
   <!-- Forwards the shared Agent Mail service on the XPS (loopback 8765) to
-       127.0.0.1:18765 on this Mac over Tailscale. launchd restarts it after
+       127.0.0.1:8765 on this Mac over Tailscale. launchd restarts it after
        sleep or network changes. No token is stored here. -->
   <key>ProgramArguments</key>
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>exec /usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ConnectTimeout=15 -o HostKeyAlias=xps-9530.local -L 127.0.0.1:18765:127.0.0.1:8765 hub 2&gt;&gt;"$HOME/.local/share/mcp-agent-mail/xps-tunnel.log"</string>
+    <string>exec /usr/bin/ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ConnectTimeout=15 -o HostKeyAlias=xps-9530.local -L 127.0.0.1:8765:127.0.0.1:8765 hub 2&gt;&gt;"$HOME/.local/share/mcp-agent-mail/xps-tunnel.log"</string>
   </array>
   <key>RunAtLoad</key>
   <true/>

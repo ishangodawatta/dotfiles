@@ -46,8 +46,9 @@ machines share one mailbox through an SSH tunnel, described below.
 - MCP server name: `agent_mail`.
 - Endpoint: `http://127.0.0.1:8765/mcp/`, with bearer authentication.
 - Authentication helper: `~/.config/mcp-agent-mail/http-headers.sh`. It reads
-  the local `environment.sh` and returns the HTTP header to the client. Do not
-  run it to display or copy the token into shared configuration.
+  `remote-token` when present, otherwise the local `environment.sh`, and returns
+  the HTTP header to the client. Do not run it to display or copy the token into
+  shared configuration.
 - CLI: `~/.local/bin/am`. Older installations use a wrapper which loads the
   environment automatically. The dotfiles installer places the binary there;
   source `~/.config/mcp-agent-mail/environment.sh` in the same shell before
@@ -72,13 +73,16 @@ only the vault and dotfiles with the personal machines. On the personal Mac:
 
 - LaunchAgent `com.agent-mail.xps-tunnel`, from the tracked
   `launchagents/com.agent-mail.xps-tunnel.plist`, runs `ssh -N -L
-  127.0.0.1:18765:127.0.0.1:8765 hub` and is restarted by launchd after sleep
+  127.0.0.1:8765:127.0.0.1:8765 hub` and is restarted by launchd after sleep
   or network changes. Errors go to
   `~/.local/share/mcp-agent-mail/xps-tunnel.log`. Nothing is exposed beyond
   loopback on either machine, and Tailscale Funnel stays off.
-- Claude Code's `agent_mail` entry points at `http://127.0.0.1:18765/mcp/`
-  with the header helper `~/.config/mcp-agent-mail/http-headers-remote.sh`,
-  which reads `~/.config/mcp-agent-mail/remote-token`.
+- Both Claude Code and Codex point at `http://127.0.0.1:8765/mcp/` with the
+  header helper `~/.config/mcp-agent-mail/http-headers.sh`. Because
+  `~/.config/mcp-agent-mail/remote-token` exists on the personal Mac, the helper
+  sends the XPS token automatically; on the work Mac (which has no
+  `remote-token`), the same vault-shared Codex configuration falls back to the
+  local `environment.sh`.
 - The user copies the token; agents never display it:
 
   ```sh
@@ -87,15 +91,14 @@ only the vault and dotfiles with the personal machines. On the personal Mac:
 
 - Keep `HTTP_ALLOW_LOCALHOST_UNAUTHENTICATED='false'` on the host: tunnelled
   requests arrive from loopback, so enabling it would bypass the token.
-- `setup-macos.sh` installs the tunnel and registers this entry when
-  `remote-token` exists; it leaves an existing `agent_mail` entry unchanged.
-  Codex keeps the local service on every Mac, because its configuration is
-  the vault-shared `codex-config.toml`, also used by the work Mac.
+- `setup-macos.sh` installs `com.agent-mail.xps-tunnel` on port `8765` and skips
+  (or disables) the local `com.agent-mail` service when `remote-token` exists;
+  it leaves an existing Claude Code `agent_mail` entry unchanged.
 - Project keys are paths on the host, for example
   `/home/<user>/src/<project>`. File reservations refer to the host's
   files only.
-- The personal Mac's own service keeps its earlier registrations but is no
-  longer the shared mailbox.
+- The personal Mac's local `com.agent-mail` service is stopped and disabled so
+  port `8765` belongs to the tunnel.
 
 ### Devices
 

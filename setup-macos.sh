@@ -1799,24 +1799,28 @@ if [[ "$INSTALL_AGENT_MAIL" == true ]]; then
       )
 
       mkdir -p "$HOME/Library/LaunchAgents"
-      launchctl bootout "gui/$(id -u)" "$AGENT_MAIL_PLIST" 2>/dev/null || true
-      cp "$AGENT_MAIL_SRC/launchagents/com.agent-mail.plist" "$AGENT_MAIL_PLIST"
-      launchctl bootstrap "gui/$(id -u)" "$AGENT_MAIL_PLIST"
-
       # Shared mailbox on another machine (see agent-mail/README.md): when the
-      # user has copied its token to remote-token, run the SSH tunnel and point
-      # Claude Code at it instead of the local service.
+      # user has copied its token to remote-token, run the SSH tunnel on 8765
+      # instead of the local service so Claude Code and Codex both reach the
+      # shared mailbox via 127.0.0.1:8765 and http-headers.sh.
       AGENT_MAIL_URL="http://127.0.0.1:8765/mcp/"
       AGENT_MAIL_HELPER="$AGENT_MAIL_CONFIG/http-headers.sh"
       if [[ -f "$AGENT_MAIL_CONFIG/remote-token" ]]; then
         chmod 600 "$AGENT_MAIL_CONFIG/remote-token"
+        launchctl bootout "gui/$(id -u)/com.agent-mail" 2>/dev/null || true
+        if [[ -f "$AGENT_MAIL_PLIST" ]]; then
+          mv "$AGENT_MAIL_PLIST" "$AGENT_MAIL_PLIST.disabled"
+        fi
         AGENT_MAIL_TUNNEL_PLIST="$HOME/Library/LaunchAgents/com.agent-mail.xps-tunnel.plist"
         launchctl bootout "gui/$(id -u)" "$AGENT_MAIL_TUNNEL_PLIST" 2>/dev/null || true
         cp "$AGENT_MAIL_SRC/launchagents/com.agent-mail.xps-tunnel.plist" "$AGENT_MAIL_TUNNEL_PLIST"
         launchctl bootstrap "gui/$(id -u)" "$AGENT_MAIL_TUNNEL_PLIST"
-        AGENT_MAIL_URL="http://127.0.0.1:18765/mcp/"
-        AGENT_MAIL_HELPER="$AGENT_MAIL_CONFIG/http-headers-remote.sh"
-        echo "Agent Mail tunnel to the shared mailbox installed on 127.0.0.1:18765"
+        echo "Agent Mail tunnel to the shared mailbox installed on 127.0.0.1:8765"
+      else
+        launchctl bootout "gui/$(id -u)" "$AGENT_MAIL_PLIST" 2>/dev/null || true
+        cp "$AGENT_MAIL_SRC/launchagents/com.agent-mail.plist" "$AGENT_MAIL_PLIST"
+        launchctl bootstrap "gui/$(id -u)" "$AGENT_MAIL_PLIST"
+        echo "MCP Agent Mail installed and running on 127.0.0.1:8765"
       fi
 
       # Claude Code runs the helper for each connection, so ~/.claude.json
@@ -1831,7 +1835,6 @@ if [[ "$INSTALL_AGENT_MAIL" == true ]]; then
             "{\"type\":\"http\",\"url\":\"$AGENT_MAIL_URL\",\"headersHelper\":\"$AGENT_MAIL_HELPER\"}"
         fi
       fi
-      echo "✅ MCP Agent Mail installed and running on 127.0.0.1:8765"
     else
       echo "MCP Agent Mail download or signature verification failed; nothing installed"
     fi

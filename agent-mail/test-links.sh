@@ -62,3 +62,29 @@ if _symlinks_standalone_main --unknown >/dev/null 2>&1; then
   fail 'unknown option was accepted'
 fi
 printf '%s\n' 'PASS: targeted mode and option validation'
+
+# Verify http-headers.sh prefers remote-token when present and falls back to environment.sh.
+helper="$SCRIPT_DIR/agent-mail/http-headers.sh"
+hdr_local="$test_root/headers-local"
+mkdir -p "$hdr_local"
+printf "HTTP_BEARER_TOKEN='local_tok_123'\n" > "$hdr_local/environment.sh"
+[[ "$(AGENT_MAIL_CONFIG_DIR="$hdr_local" "$helper")" == '{"Authorization":"Bearer local_tok_123"}' ]] \
+  || fail 'http-headers.sh did not read environment.sh'
+
+printf 'remote_tok_456\r\n' > "$hdr_local/remote-token"
+[[ "$(AGENT_MAIL_CONFIG_DIR="$hdr_local" "$helper")" == '{"Authorization":"Bearer remote_tok_456"}' ]] \
+  || fail 'http-headers.sh did not prefer remote-token over environment.sh'
+
+hdr_remote_only="$test_root/headers-remote-only"
+mkdir -p "$hdr_remote_only"
+printf 'remote_only_789\n' > "$hdr_remote_only/remote-token"
+[[ "$(AGENT_MAIL_CONFIG_DIR="$hdr_remote_only" "$helper")" == '{"Authorization":"Bearer remote_only_789"}' ]] \
+  || fail 'http-headers.sh failed when only remote-token exists'
+
+hdr_bad="$test_root/headers-bad"
+mkdir -p "$hdr_bad"
+printf 'bad token with spaces\n' > "$hdr_bad/remote-token"
+if AGENT_MAIL_CONFIG_DIR="$hdr_bad" "$helper" >/dev/null 2>&1; then
+  fail 'http-headers.sh accepted an invalid remote token'
+fi
+printf '%s\n' 'PASS: http-headers.sh token selection and validation'
