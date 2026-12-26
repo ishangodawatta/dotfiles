@@ -834,6 +834,9 @@ if [[ -z "$OBSIDIAN_VAULT_SOURCE" ]]; then
     else
       OBSIDIAN_VAULT_SOURCE="$current_target"
     fi
+  elif [[ -d "$HOME/src/obsidian/projects" ]]; then
+    echo "Obsidian vault: ~/src/obsidian (existing directory)"
+    OBSIDIAN_VAULT_SOURCE="$HOME/src/obsidian"
   elif prompt_yes_no "📓 Link an existing Obsidian vault (for Claude/Codex config)?"; then
     echo "   The vault must already exist -- setup links it, it does not create it."
     read -p "   Path to existing Obsidian vault (linked to ~/src/obsidian): " OBSIDIAN_VAULT_SOURCE
