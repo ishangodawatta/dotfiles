@@ -116,6 +116,67 @@ class StopCheckTest(unittest.TestCase):
             "type": "function_call", "name": "apply_patch", "arguments": json.dumps({"input": patch})}})
         self.assertIn("base.txt", self.run_hook()["reason"])
 
+    def codex_file_change(self, changes, status="completed", event="item_completed"):
+        self.lines.append({"type": "event_msg", "payload": {
+            "type": event, "item": {
+                "type": "FileChange", "status": status, "changes": changes,
+            },
+        }})
+
+    def test_codex_completed_file_change_paths(self):
+        changed = self.repo / "base.txt"
+        added = self.repo / "added.txt"
+        changed.write_text("changed\n")
+        added.write_text("new\n")
+        (self.repo / "someone-elses.txt").write_text("unrelated\n")
+        self.codex_file_change({
+            str(changed): {"type": "update", "move_path": None},
+            str(added): {"type": "add"},
+        })
+        result = self.run_hook()
+        self.assertEqual(result["decision"], "block")
+        self.assertIn(str(changed), result["reason"])
+        self.assertIn(str(added), result["reason"])
+        self.assertNotIn("someone-elses.txt", result["reason"])
+        self.assertIsNone(self.run_hook())
+
+    def test_codex_completed_deletion(self):
+        deleted = self.repo / "base.txt"
+        deleted.unlink()
+        self.codex_file_change({str(deleted): {"type": "delete"}})
+        self.assertIn(str(deleted), self.run_hook()["reason"])
+
+    def test_codex_completed_move_reports_destination(self):
+        source = self.repo / "base.txt"
+        destination = self.repo / "renamed.txt"
+        self.git(self.repo, "mv", "base.txt", "renamed.txt")
+        self.codex_file_change({str(source): {
+            "type": "update", "move_path": str(destination),
+        }})
+        self.assertIn(str(destination), self.run_hook()["reason"])
+
+    def test_codex_unsuccessful_file_changes_ignored(self):
+        changed = self.repo / "base.txt"
+        changed.write_text("someone else's edit\n")
+        changes = {str(changed): {"type": "update"}}
+        for status in ("failed", "in_progress", "declined"):
+            self.codex_file_change(changes, status=status)
+        self.codex_file_change(changes, event="item_started")
+        self.codex_file_change(changes)
+        self.lines[-1]["payload"]["item"]["type"] = "CommandExecution"
+        self.assertIsNone(self.run_hook())
+
+    def test_codex_malformed_events_do_not_hide_valid_edits(self):
+        changed = self.repo / "base.txt"
+        changed.write_text("changed\n")
+        for changes in (None, [], "invalid"):
+            self.codex_file_change(changes)
+        self.lines.append({"type": "event_msg", "payload": {
+            "type": "item_completed", "item": None,
+        }})
+        self.codex_file_change({str(changed): {"type": "update"}})
+        self.assertIn(str(changed), self.run_hook()["reason"])
+
     # --- unpushed commits
     def test_unpushed_session_commit_blocks(self):
         (self.repo / "base.txt").write_text("changed\n")

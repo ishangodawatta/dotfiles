@@ -121,6 +121,19 @@ def read_transcript(path):
         if start is None:
             start = parse_time(entry.get("timestamp") or entry.get("created_at"))
         payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
+        # Code-mode calls escape patch text; completed file events retain exact paths.
+        item = payload.get("item")
+        if (entry.get("type") == "event_msg" and payload.get("type") == "item_completed"
+                and isinstance(item, dict) and item.get("type") == "FileChange"
+                and item.get("status") == "completed"):
+            changes = item.get("changes")
+            if isinstance(changes, dict):
+                for path, change in changes.items():
+                    if isinstance(path, str) and path:
+                        edited.add(path)
+                    destination = change.get("move_path") if isinstance(change, dict) else None
+                    if isinstance(destination, str) and destination:
+                        edited.add(destination)
         for holder in (entry, payload):
             if isinstance(holder.get("cwd"), str):
                 cwds.add(holder["cwd"])
