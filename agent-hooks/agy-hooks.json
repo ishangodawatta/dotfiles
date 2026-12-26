@@ -1,0 +1,23 @@
+{
+  "dotfiles-agent-hooks": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "if [ -x \"$HOME/src/dotfiles/agent-hooks/session-start-context\" ]; then \"$HOME/src/dotfiles/agent-hooks/session-start-context\" --agent agy; else printf '{}\\n'; fi",
+        "timeout": 10
+      },
+      {
+        "type": "command",
+        "command": "if [ -x \"$HOME/src/dotfiles/autopull/autopull\" ]; then \"$HOME/src/dotfiles/autopull/autopull\" hook --agent agy; else printf '{}\\n'; fi",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "if [ -x \"$HOME/src/dotfiles/agent-hooks/stop-check\" ]; then \"$HOME/src/dotfiles/agent-hooks/stop-check\" --agent agy; else printf '{\"decision\":\"stop\"}\\n'; fi",
+        "timeout": 15
+      }
+    ]
+  }
+}

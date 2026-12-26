@@ -120,6 +120,44 @@ class SessionStartContextTest(unittest.TestCase):
         self.env["AGENT_SESSION_CONTEXT_DISABLE"] = "1"
         self.assertEqual(self.run_hook(), "")
 
+    def test_agy_injects_specs_and_memory_as_protojson(self):
+        self.spec("myrepo-a.md", "in-progress", "Alpha")
+        mem = self.vault / "projects/agents/myrepo/memory"
+        mem.mkdir(parents=True)
+        (mem / "MEMORY.md").write_text("- note\n")
+        raw = self.run_hook(args=["--agent", "agy"])
+        parsed = json.loads(raw)
+        steps = parsed["injectSteps"]
+        self.assertEqual(len(steps), 1)
+        msg = steps[0]["systemMessage"]["systemMessage"]
+        self.assertIn("myrepo-a.md [in-progress] Alpha", msg)
+        self.assertIn("MEMORY.md", msg)
+
+    def test_agy_uses_workspace_paths_fallback(self):
+        self.spec("myrepo-a.md", "in-progress", "Alpha")
+        payload = json.dumps({"workspacePaths": [str(self.repo)]})
+        parsed = json.loads(self.run_hook(args=["--agent", "agy"], payload=payload))
+        msg = parsed["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("myrepo-a.md [in-progress] Alpha", msg)
+
+    def test_agy_never_falls_back_to_process_cwd(self):
+        self.spec("myrepo-a.md", "in-progress", "Alpha")
+        out = subprocess.run(
+            ["python3", str(SCRIPT), "--agent", "agy"],
+            input="{}",
+            cwd=str(self.repo),
+            capture_output=True, text=True, env=self.env, timeout=30,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {})
+
+    def test_agy_emits_empty_json_on_noop_disable_and_bad_input(self):
+        self.assertEqual(json.loads(self.run_hook(args=["--agent", "agy"])), {})
+        self.assertEqual(json.loads(self.run_hook(args=["--agent", "agy"], payload="not json")), {})
+        self.spec("myrepo-a.md", "in-progress")
+        self.env["AGENT_SESSION_CONTEXT_DISABLE"] = "1"
+        self.assertEqual(json.loads(self.run_hook(args=["--agent", "agy"])), {})
+
 
 if __name__ == "__main__":
     unittest.main()

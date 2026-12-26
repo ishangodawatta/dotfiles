@@ -185,7 +185,7 @@ Run the tests with `./git-hooks/test-hooks.sh`.
 
 ## Agent Stop hook
 
-`agent-hooks/stop-check` runs when a Claude Code or Codex agent finishes a
+`agent-hooks/stop-check` runs when a Claude Code, Codex, or Antigravity CLI (`agy`) agent finishes a
 turn. If the session left loose ends, it blocks the stop once and lists them so
 the agent finishes or explains them:
 
@@ -202,21 +202,27 @@ lets the agent stop. Switches: `AGENT_STOP_CHECK_DISABLE=1`,
 Claude Code calls it from the shared vault `settings.json` (a no-op until
 dotfiles is cloned at `~/src/dotfiles`). For Codex, add the same command as a
 `Stop` hook in `~/.codex/hooks.json`; Codex asks to trust changed hooks on the
-next run. Tests: `python3 agent-hooks/test_stop_check.py`.
+next run. Antigravity CLI (`agy`) calls it with `--agent agy` via
+`agent-hooks/agy-hooks.json`, linked to `~/.gemini/config/hooks.json` by
+`setup-symlinks.sh`. Tests: `python3 agent-hooks/test_stop_check.py`.
 
 ## Agent session-start context
 
-`agent-hooks/session-start-context` runs when a Claude Code or Codex session
+`agent-hooks/session-start-context` runs when a Claude Code, Codex, or
+Antigravity CLI (`agy`) session
 starts. It lists up to eight open specs for the current repository from the
 vault (`projects/specs/<repo>-*.md`; a worktree uses its main repository's
 name), with specs matching the branch's ticket key first, then in-progress,
 blocked, planning and stub. Completed, abandoned and done specs are left out.
-With `--agent codex` it also points at the project's memory index, which Claude
-Code loads by itself. It prints nothing when nothing matches, and any error
-prints nothing. Switch: `AGENT_SESSION_CONTEXT_DISABLE=1`.
+With `--agent codex` or `--agent agy` it also points at the project's memory
+index, which Claude
+Code loads by itself. It emits nothing (or `{}` for `agy`) when nothing matches,
+and any error fails open. Switch: `AGENT_SESSION_CONTEXT_DISABLE=1`.
 
 Claude Code calls it from the shared vault `settings.json`; for Codex add it as
-a `SessionStart` hook in `~/.codex/hooks.json` with `--agent codex`. Tests:
+a `SessionStart` hook in `~/.codex/hooks.json` with `--agent codex`; for `agy`
+it is wired via `agent-hooks/agy-hooks.json` linked to
+`~/.gemini/config/hooks.json`. Tests:
 `python3 agent-hooks/test_session_start_context.py`.
 
 ## Automatic pulls with conflict resolution
@@ -248,9 +254,10 @@ both sides. It never commits to your branch, rebases or pushes. Local commits
 that are not on upstream escalate without agents.
 
 Escalations are records under `~/.local/state/autopull/escalations/`. The
-shared Claude Code `SessionStart` hook runs `autopull hook`, which shows a line
-when something waits and tells the session, so Claude raises it in its first
-reply. To act yourself: `autopull list`, `autopull show N`, `autopull apply N`
+shared Claude Code `SessionStart` hook runs `autopull hook` (and `agy` runs
+`autopull hook --agent agy` via `agent-hooks/agy-hooks.json`), which shows a
+line when something waits and tells the session, so the agent raises it in its
+first reply. To act yourself: `autopull list`, `autopull show N`, `autopull apply N`
 (applies the record's worktree as it stands, after the checks, so edit it
 first to choose what to keep) and `autopull discard N` (you will resolve it by
 hand). A record is not retried until upstream or your copies of the files

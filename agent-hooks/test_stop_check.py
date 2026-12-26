@@ -204,6 +204,95 @@ class StopCheckTest(unittest.TestCase):
             self.assertEqual(out.returncode, 0)
             self.assertEqual(out.stdout.strip(), "")
 
+    # --- Antigravity CLI (--agent agy)
+    def run_agy_hook(self, lines, session="conv-1", **extra):
+        transcript = self.root / f"{session}.jsonl"
+        transcript.write_text("\n".join(json.dumps(l) for l in lines) + "\n")
+        payload = {
+            "conversationId": session,
+            "transcriptPath": str(transcript),
+            "cwd": str(self.repo),
+            "workspacePaths": [str(self.repo)],
+            "hookEventName": "Stop",
+            "continuationActive": False,
+            "terminationReason": "NO_TOOL_CALL",
+            "fullyIdle": True,
+            **extra,
+        }
+        out = subprocess.run(
+            ["python3", str(SCRIPT), "--agent", "agy"],
+            input=json.dumps(payload),
+            capture_output=True, text=True, env=self.env, timeout=30,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_agy_clean_session_returns_stop(self):
+        lines = [{"step_index": 0, "type": "USER_INPUT", "created_at": iso(self.start)}]
+        self.assertEqual(self.run_agy_hook(lines), {"decision": "stop"})
+
+    def test_agy_uncommitted_edit_with_json_quoted_path_continues(self):
+        f = self.repo / "base.txt"
+        f.write_text("changed\n")
+        lines = [
+            {"step_index": 0, "type": "USER_INPUT", "created_at": iso(self.start)},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "created_at": iso(time.time()),
+                "tool_calls": [{
+                    "id": "call_1",
+                    "name": "edit_file",
+                    "args": {"Path": json.dumps(str(f))},
+                }],
+            },
+        ]
+        result = self.run_agy_hook(lines)
+        self.assertEqual(result["decision"], "continue")
+        self.assertIn("uncommitted:", result["reason"])
+        self.assertIn("base.txt", result["reason"])
+        # Second run dedups to stop.
+        self.assertEqual(self.run_agy_hook(lines), {"decision": "stop"})
+
+    def test_agy_unpushed_commit_in_workspace_path_continues(self):
+        other = self.make_repo("other")
+        (other / "base.txt").write_text("changed\n")
+        self.git(other, "commit", "-qam", "fix: Agy commit")
+        lines = [{"step_index": 0, "type": "USER_INPUT", "created_at": iso(self.start)}]
+        result = self.run_agy_hook(lines, workspacePaths=[str(self.repo), str(other)])
+        self.assertEqual(result["decision"], "continue")
+        self.assertIn("fix: Agy commit", result["reason"])
+
+    def test_agy_guards_continuation_termination_and_idle(self):
+        f = self.repo / "base.txt"
+        f.write_text("changed\n")
+        lines = [
+            {"step_index": 0, "type": "USER_INPUT", "created_at": iso(self.start)},
+            {
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "created_at": iso(time.time()),
+                "tool_calls": [{"name": "write_file", "args": {"Path": json.dumps(str(f))}}],
+            },
+        ]
+        self.assertEqual(self.run_agy_hook(lines, session="g1", continuationActive=True), {"decision": "stop"})
+        self.assertEqual(self.run_agy_hook(lines, session="g2", terminationReason="USER_CANCELED"), {"decision": "stop"})
+        self.assertEqual(self.run_agy_hook(lines, session="g3", terminationReason="ERROR"), {"decision": "stop"})
+        self.assertEqual(self.run_agy_hook(lines, session="g4", fullyIdle=False), {"decision": "stop"})
+
+    def test_agy_bad_input_and_disable_return_stop(self):
+        for payload in ("not json", "{}"):
+            out = subprocess.run(
+                ["python3", str(SCRIPT), "--agent", "agy"],
+                input=payload,
+                capture_output=True, text=True, env=self.env, timeout=30,
+            )
+            self.assertEqual(out.returncode, 0)
+            self.assertEqual(json.loads(out.stdout), {"decision": "stop"})
+        self.env["AGENT_STOP_CHECK_DISABLE"] = "1"
+        lines = [{"step_index": 0, "type": "USER_INPUT", "created_at": iso(self.start)}]
+        self.assertEqual(self.run_agy_hook(lines, session="g5"), {"decision": "stop"})
+
 
 if __name__ == "__main__":
     unittest.main()

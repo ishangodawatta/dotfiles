@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""SessionStart hook: point the agent at the project's specs (and, for Codex,
-its memory notes) before it starts work.
+"""SessionStart hook: point the agent at the project's specs (and, for Codex
+and Antigravity CLI, its memory notes) before it starts work.
 
-Wired as a SessionStart hook for Claude Code (shared settings.json) and Codex
-(~/.codex/hooks.json, with --agent codex). Reads the hook JSON on stdin for
-`cwd`, works out the repository name (the main repository for a worktree),
-and prints a short list of matching specs from the vault, which the agent
-receives as context. Prints nothing when there is no match. Any error prints
-nothing: this hook must never stop a session starting.
+Wired as a SessionStart hook for Claude Code (shared settings.json), Codex
+(~/.codex/hooks.json, with --agent codex), and Antigravity CLI
+(~/.gemini/config/hooks.json, with --agent agy). Reads the hook JSON on stdin
+for `cwd` (or `workspacePaths[0]`), works out the repository name (the main
+repository for a worktree), and reports matching specs from the vault.
 
 Specs match by the naming convention `<repo>-<branch_or_ticket>-<desc>.md`.
 Specs whose name contains the ticket key from the current branch come first,
@@ -15,7 +14,9 @@ then by status (in-progress, blocked, planning, other open, stub). Completed,
 abandoned and done specs are left out. At most MAX_LINES are listed.
 
 Claude Code already loads per-project memory itself, so memory is listed only
-with --agent codex.
+with --agent codex or --agent agy. For --agent agy, output follows Antigravity's
+strict protojson SessionStart contract (`injectSteps` or `{}` on no-op). Any
+error fails open so this hook never stops a session starting.
 
 Environment:
   AGENT_SESSION_CONTEXT_DISABLE=1  turn the hook off
@@ -69,22 +70,52 @@ def front_matter(path):
     return meta
 
 
-def main():
+def parse_agent(argv):
+    if "--agent" in argv:
+        idx = argv.index("--agent")
+        if idx + 1 < len(argv):
+            return argv[idx + 1]
+    return "claude"
+
+
+def emit(lines, agent):
+    if agent == "agy":
+        if lines:
+            print(json.dumps({
+                "injectSteps": [{
+                    "systemMessage": {"systemMessage": "\n".join(lines)},
+                }],
+            }))
+        else:
+            print("{}")
+    elif lines:
+        print("\n".join(lines))
+
+
+def collect_lines(agent):
     if os.environ.get("AGENT_SESSION_CONTEXT_DISABLE") == "1":
-        return
-    agent = sys.argv[sys.argv.index("--agent") + 1] if "--agent" in sys.argv else "claude"
+        return []
     try:
         data = json.load(sys.stdin)
     except ValueError:
         data = {}
-    cwd = data.get("cwd") or os.getcwd()
+    if not isinstance(data, dict):
+        data = {}
+    workspaces = data.get("workspacePaths")
+    first_ws = (workspaces[0] if isinstance(workspaces, list) and workspaces
+                and isinstance(workspaces[0], str) else None)
+    cwd = data.get("cwd") or first_ws
+    if not cwd:
+        if agent == "agy":
+            return []
+        cwd = os.getcwd()
     name, branch = repo_name(cwd)
     if not name:
-        return
+        return []
     vault = Path(os.environ.get("AGENT_VAULT_DIR", Path.home() / "src/obsidian"))
     specs_dir = vault / "projects/specs"
     if not specs_dir.is_dir():
-        return
+        return []
 
     tickets = {t.lower() for t in TICKET.findall(branch)}
     rows = []
@@ -106,18 +137,23 @@ def main():
         if len(rows) > MAX_LINES:
             lines.append(f"- +{len(rows) - MAX_LINES} more open: {specs_dir}/{name}-*.md")
 
-    if agent == "codex":
+    if agent in ("codex", "agy"):
         memory = vault / "projects/agents" / name / "memory" / "MEMORY.md"
         if memory.is_file():
             lines.append(f"Project memory notes: {memory} (index; read the relevant notes, they are dated and may be stale).")
 
-    if lines:
-        print("\n".join(lines))
+    return lines
+
+
+def main():
+    agent = parse_agent(sys.argv[1:])
+    try:
+        lines = collect_lines(agent)
+    except Exception:  # noqa: BLE001 - never block a session from starting
+        lines = []
+    emit(lines, agent)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception:  # noqa: BLE001 - never block a session from starting
-        pass
+    main()
     sys.exit(0)

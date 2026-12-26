@@ -233,14 +233,27 @@ class AutopullTest(unittest.TestCase):
         hook = json.loads(self.autopull("hook").stdout)
         self.assertIn(f"#{rec['id']}", hook["systemMessage"])
         self.assertIn("apply", hook["hookSpecificOutput"]["additionalContext"])
+        agy_hook = json.loads(self.autopull("hook", "--agent", "agy").stdout)
+        agy_msg = agy_hook["injectSteps"][0]["systemMessage"]
+        self.assertIn(f"#{rec['id']}", agy_msg["metadata"]["user_markdown"])
+        self.assertIn("apply", agy_msg["systemMessage"])
         quiet = subprocess.run([sys.executable, str(SCRIPT), "hook"], capture_output=True,
                                text=True, env=dict(self.env, AUTOPULL_AGENT="1"))
         self.assertEqual(quiet.stdout, "")
+        agy_quiet = subprocess.run([sys.executable, str(SCRIPT), "hook", "--agent", "agy"],
+                                   capture_output=True, text=True,
+                                   env=dict(self.env, AUTOPULL_AGENT="1"))
+        self.assertEqual(json.loads(agy_quiet.stdout), {})
+        agy_disabled = subprocess.run([sys.executable, str(SCRIPT), "hook", "--agent", "agy"],
+                                      capture_output=True, text=True,
+                                      env=dict(self.env, AUTOPULL_DISABLE="1"))
+        self.assertEqual(json.loads(agy_disabled.stdout), {})
         # The user applies the proposal.
         self.autopull("apply", str(rec["id"]))
         self.assertIn("BOTH", (self.repo / "a.md").read_text())
         self.assertEqual(self.records()[-1]["status"], "applied")
         self.assertEqual(self.autopull("hook").stdout, "")
+        self.assertEqual(json.loads(self.autopull("hook", "--agent", "agy").stdout), {})
 
     def test_discard_stops_retries_until_something_changes(self):
         self.write(self.repo, "a.md", "# Notes\n\nline one LOCAL\nline two\nline three\n")

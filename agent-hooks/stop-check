@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Stop hook: before an agent finishes a turn, list the session's own loose ends.
 
-Wired as a Stop hook for Claude Code (shared settings.json) and Codex
-(~/.codex/hooks.json). Reads the hook JSON on stdin and, if this session left
-any of the following, blocks the stop once with a list for the agent to act on
-or explain:
+Wired as a Stop hook for Claude Code (shared settings.json), Codex
+(~/.codex/hooks.json), and Antigravity CLI (~/.gemini/config/hooks.json, with
+--agent agy). Reads the hook JSON on stdin and, if this session left any of
+the following, blocks the stop once with a list for the agent to act on or
+explain:
 
 - files the agent edited this session that are still uncommitted;
 - commits made this session that are not pushed;
@@ -14,8 +15,10 @@ or explain:
 
 Changes the session did not make (another session's or the user's) are not
 reported. Each item is reported once per session, and the hook never blocks
-twice in a row (stop_hook_active). Any error lets the agent stop: this hook
-must never trap a session.
+twice in a row (stop_hook_active / continuationActive). For --agent agy, output
+follows Antigravity's strict protojson Stop contract (`decision: "continue"` or
+`decision: "stop"`). Any error lets the agent stop: this hook must never trap a
+session.
 
 Environment:
   AGENT_STOP_CHECK_DISABLE=1      turn the hook off
@@ -35,7 +38,7 @@ from pathlib import Path
 
 GIT_TIMEOUT = 3
 STATE_MAX_AGE_DAYS = 14
-EDIT_KEYS = ("file_path", "notebook_path", "path")
+EDIT_KEYS = ("file_path", "notebook_path", "path", "target_file", "targetfile")
 PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Add|Update) File: (.+)$", re.M)
 PARTIAL_DOWNLOAD = (".crdownload", ".download", ".part", ".tmp")
 
@@ -60,22 +63,40 @@ def parse_time(value):
     return None
 
 
+def unwrap_json_string(value):
+    """Unwrap double-JSON-encoded string args (as logged by agy transcripts)."""
+    if value.startswith('"') and value.endswith('"'):
+        try:
+            decoded = json.loads(value)
+            if isinstance(decoded, str):
+                return decoded
+        except ValueError:
+            pass
+    return value
+
+
 def walk_strings(obj, found):
     """Collect edited-file paths from tool inputs in any nesting."""
     if isinstance(obj, dict):
         name = str(obj.get("name", ""))
-        args = obj.get("input", obj.get("arguments"))
+        args = obj.get("input")
+        if args is None:
+            args = obj.get("arguments")
+        if args is None:
+            args = obj.get("args")
         if isinstance(args, str):
             try:
                 args = json.loads(args)
             except ValueError:
                 args = {"_raw": args}
-        if isinstance(args, dict) and re.search(r"edit|write|patch|notebook", name, re.I):
-            for key in EDIT_KEYS:
-                if isinstance(args.get(key), str):
-                    found.add(args[key])
+        if isinstance(args, dict) and re.search(r"edit|write|patch|notebook|replace_file", name, re.I):
+            for key, val in args.items():
+                if key.lower() in EDIT_KEYS and isinstance(val, str):
+                    unwrapped = unwrap_json_string(val)
+                    if unwrapped:
+                        found.add(unwrapped)
         if isinstance(args, dict) and args is not obj.get("input"):
-            walk_strings(args, found)  # decoded JSON arguments (Codex)
+            walk_strings(args, found)  # decoded JSON arguments (Codex / agy)
         for value in obj.values():
             walk_strings(value, found)
     elif isinstance(obj, list):
@@ -98,12 +119,14 @@ def read_transcript(path):
         if not isinstance(entry, dict):
             continue
         if start is None:
-            start = parse_time(entry.get("timestamp"))
+            start = parse_time(entry.get("timestamp") or entry.get("created_at"))
         payload = entry.get("payload") if isinstance(entry.get("payload"), dict) else {}
         for holder in (entry, payload):
             if isinstance(holder.get("cwd"), str):
                 cwds.add(holder["cwd"])
         walk_strings(entry.get("message", payload), edited)
+        if "tool_calls" in entry:
+            walk_strings(entry["tool_calls"], edited)
     return start, cwds, edited, raw
 
 
@@ -120,11 +143,19 @@ def loose_ends(start, cwds, edited, base_cwd):
     items = []
     repos = {}
     for f in edited:
-        full = Path(f) if os.path.isabs(f) else Path(base_cwd, f)
+        if os.path.isabs(f):
+            full = Path(f)
+        elif base_cwd:
+            full = Path(base_cwd, f)
+        else:
+            continue
         root = repo_root(full)
         if root:
             repos.setdefault(root, set()).add(full.resolve() if full.exists() else full)
-    for c in cwds | {base_cwd}:
+    all_cwds = set(cwds)
+    if base_cwd:
+        all_cwds.add(base_cwd)
+    for c in all_cwds:
         root = repo_root(c)
         if root:
             repos.setdefault(root, set())
@@ -172,26 +203,53 @@ def new_downloads(start, raw):
     return sorted(items)
 
 
-def main():
+def parse_agent(argv):
+    if "--agent" in argv:
+        idx = argv.index("--agent")
+        if idx + 1 < len(argv):
+            return argv[idx + 1]
+    return "claude"
+
+
+def emit(reason, agent):
+    if agent == "agy":
+        if reason:
+            print(json.dumps({"decision": "continue", "reason": reason}))
+        else:
+            print(json.dumps({"decision": "stop"}))
+    elif reason:
+        print(json.dumps({"decision": "block", "reason": reason}))
+
+
+def check_stop(agent):
     if os.environ.get("AGENT_STOP_CHECK_DISABLE") == "1":
-        return
+        return None
     data = json.load(sys.stdin)
-    if data.get("stop_hook_active"):
-        return
-    transcript = data.get("transcript_path")
-    session = str(data.get("session_id") or "")
-    base_cwd = data.get("cwd") or os.getcwd()
+    if not isinstance(data, dict):
+        return None
+    if data.get("stop_hook_active") or data.get("continuationActive"):
+        return None
+    term_reason = data.get("terminationReason")
+    if term_reason and term_reason != "NO_TOOL_CALL":
+        return None
+    if data.get("fullyIdle") is False:
+        return None
+
+    transcript = data.get("transcript_path") or data.get("transcriptPath")
+    session = str(data.get("session_id") or data.get("conversationId") or "")
+    workspaces = [w for w in (data.get("workspacePaths") or []) if isinstance(w, str) and w]
+    base_cwd = data.get("cwd") or (workspaces[0] if workspaces else ("" if agent == "agy" else os.getcwd()))
     if not transcript or not session or not os.path.isfile(transcript):
-        return
+        return None
 
     start, cwds, edited, raw = read_transcript(transcript)
     if start is None:
         st = os.stat(transcript)
         start = getattr(st, "st_birthtime", None)
 
-    items = loose_ends(start, cwds, edited, base_cwd) + new_downloads(start, raw)
+    items = loose_ends(start, cwds | set(workspaces), edited, base_cwd) + new_downloads(start, raw)
     if not items:
-        return
+        return None
 
     state_dir = Path(os.environ.get(
         "AGENT_STOP_CHECK_STATE_DIR", Path.home() / ".local/state/agent-stop-check"))
@@ -205,20 +263,25 @@ def main():
     fresh = [i for i in items if i not in seen]
     state_file.write_text(json.dumps(sorted(seen | set(items))))
     if not fresh:
-        return
+        return None
 
-    reason = (
+    return (
         "Before finishing, deal with these loose ends from this session, or say "
         "briefly why you are leaving them (for example, waiting on the user). "
         "Only commit your own changes. Each item is reported once.\n- "
         + "\n- ".join(fresh)
     )
-    print(json.dumps({"decision": "block", "reason": reason}))
+
+
+def main():
+    agent = parse_agent(sys.argv[1:])
+    try:
+        reason = check_stop(agent)
+    except Exception:  # noqa: BLE001 - a broken hook must never trap a session
+        reason = None
+    emit(reason, agent)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except Exception:  # noqa: BLE001 - a broken hook must never trap a session
-        pass
+    main()
     sys.exit(0)
