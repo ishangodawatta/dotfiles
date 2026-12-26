@@ -160,6 +160,11 @@ link_agent_config() {
   link_file "$HOME/src/obsidian/projects/agents/AGENTS.md" "$HOME/.codex/AGENTS.md"
   link_dir "$HOME/src/obsidian/projects/agents/bin" "$HOME/.agents/bin"
   link_dir "$HOME/src/obsidian/projects/agents/skills" "$HOME/.agents/skills"
+
+  # Google Antigravity CLI (agy) reads global rules from ~/.gemini/config and
+  # finds shared skills in ~/.agents/skills by itself.
+  mkdir -p "$HOME/.gemini/config"
+  link_file "$HOME/src/obsidian/projects/agents/AGENTS.md" "$HOME/.gemini/config/AGENTS.md"
 }
 
 link_fusion_addins() {

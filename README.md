@@ -267,7 +267,7 @@ calls): `python3 autopull/test_autopull.py` and
 `python3 autopull/test_vault_autopush.py`. Needs git 2.40 or newer and Python
 3.8 or newer.
 
-## AI tooling (Claude Code, OpenAI Codex)
+## AI tooling (Claude Code, OpenAI Codex, Google Antigravity)
 
 Both Claude Code and Codex CLI are configured via an Obsidian vault at `~/src/obsidian/projects/agents/`. The setup scripts symlink the vault contents into `~/.claude/`, `~/.codex/`, and `~/.agents/` so all AI config (instructions, settings, skills, per-project memory) lives in one private location instead of being committed to this repo.
 
@@ -301,7 +301,7 @@ The scripts are idempotent — re-run any time to refresh symlinks.
 
 ```
 agents/
-├── AGENTS.md             ← global instructions (linked to ~/.claude/CLAUDE.md and ~/.codex/AGENTS.md)
+├── AGENTS.md             ← global instructions (linked to ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md and ~/.gemini/config/AGENTS.md)
 ├── settings.json         ← Claude Code settings (linked to ~/.claude/settings.json)
 ├── codex-config.toml     ← Codex CLI config (linked to ~/.codex/config.toml)
 ├── plugins.txt           ← Claude Code plugin manifest (read by setup script on install)
