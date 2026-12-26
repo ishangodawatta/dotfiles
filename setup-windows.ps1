@@ -73,6 +73,7 @@ Write-Host ""
 $INSTALL_WINGET = $false
 $INSTALL_GIT = $false
 $INSTALL_UV = $false
+$INSTALL_GRAPHIFY = $false
 $INSTALL_GITFILTER_REPO = $false
 $INSTALL_BRAVE = $false
 $INSTALL_VSCODE = $false
@@ -166,6 +167,17 @@ if (-not (Test-Command "uv")) {
     }
 } else {
     Write-Host "[OK] UV already installed" -ForegroundColor Green
+}
+
+# Check graphify (installed as a uv tool)
+if (-not (Test-Command "graphify")) {
+    if ((Test-Command "uv") -or $INSTALL_UV) {
+        if (Prompt-YesNo "[AI] Install graphify (local code knowledge graph CLI)?") {
+            $INSTALL_GRAPHIFY = $true
+        }
+    }
+} else {
+    Write-Host "[OK] graphify already installed" -ForegroundColor Green
 }
 
 # Check NVM for Windows
@@ -307,6 +319,14 @@ if ($INSTALL_UV) {
     Write-Host "[OK] UV installed" -ForegroundColor Green
 }
 
+# Install graphify (with the sql extra)
+if ($INSTALL_GRAPHIFY) {
+    Write-Host "[AI] Installing graphify..." -ForegroundColor Yellow
+    $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+    uv tool install "graphifyy[sql]"
+    Write-Host "[OK] graphify installed" -ForegroundColor Green
+}
+
 # Install Anaconda3
 if ($INSTALL_CONDA) {
     Write-Host "[CONDA] Installing Anaconda3..." -ForegroundColor Yellow
@@ -430,6 +450,7 @@ Write-Host "[?] Current installation status:" -ForegroundColor Cyan
 if (Test-Command "winget") { Write-Host "[OK] Winget: $((winget --version).Trim())" -ForegroundColor Green }
 if (Test-Command "git") { Write-Host "[OK] Git: $((git --version).Trim())" -ForegroundColor Green }
 if (Test-Command "uv") { Write-Host "[OK] UV: $((uv --version).Trim())" -ForegroundColor Green }
+if (Test-Command "graphify") { Write-Host "[OK] graphify: $((graphify --version).Trim())" -ForegroundColor Green }
 if (Test-Command "git-filter-repo") { Write-Host "[OK] git-filter-repo: Available" -ForegroundColor Green }
 
 # Check conda

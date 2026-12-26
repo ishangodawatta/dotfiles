@@ -43,7 +43,7 @@ git_global_excludes_needs_setup() {
   fi
 
   local entry
-  for entry in ".DS_Store" ".env"; do
+  for entry in ".DS_Store" ".env" "graphify-out/"; do
     if ! grep -Fxq "$entry" "$excludes_file"; then
       return 0
     fi
@@ -74,7 +74,7 @@ configure_git_global_excludes() {
   touch "$excludes_file"
 
   local entry
-  for entry in ".DS_Store" ".env"; do
+  for entry in ".DS_Store" ".env" "graphify-out/"; do
     grep -Fxq "$entry" "$excludes_file" || printf '\n%s\n' "$entry" >>"$excludes_file"
   done
 
@@ -120,6 +120,7 @@ CONFIGURE_GLOBAL_GIT_EXCLUDES=false
 CONFIGURE_GLOBAL_GIT_HOOKS=false
 INSTALL_UV=false
 INSTALL_EUPORIE=false
+INSTALL_GRAPHIFY=false
 INSTALL_GIT_FILTER_REPO=false
 INSTALL_GIT_LFS=false
 INSTALL_TMUX=false
@@ -211,11 +212,11 @@ if [[ "$INSTALL_HOMEBREW" == true ]] || command -v brew &>/dev/null; then
   if command -v git &>/dev/null; then
     echo "✅ Git already installed"
     if git_global_excludes_needs_setup; then
-      if prompt_yes_no "Configure Git global excludes for .DS_Store and .env?"; then
+      if prompt_yes_no "Configure Git global excludes for .DS_Store, .env, and graphify-out/?"; then
         CONFIGURE_GLOBAL_GIT_EXCLUDES=true
       fi
     else
-      echo "Git global excludes already cover .DS_Store and .env"
+      echo "Git global excludes already cover .DS_Store, .env, and graphify-out/"
     fi
     if git_global_hooks_needs_setup; then
       if prompt_yes_no "Use the shared Git hooks (commit message and secret checks) for all repositories?"; then
@@ -755,6 +756,17 @@ else
   echo "✅ euporie already installed"
 fi
 
+# Check graphify (local code knowledge graph CLI, installed as a uv tool)
+if ! command -v graphify &>/dev/null; then
+  if command -v uv &>/dev/null || [[ "$INSTALL_UV" == true ]]; then
+    if prompt_yes_no "Install graphify (local code knowledge graph CLI)?"; then
+      INSTALL_GRAPHIFY=true
+    fi
+  fi
+else
+  echo "graphify already installed"
+fi
+
 # Check NVM (not dependent on Homebrew)
 # NVM is a shell function, so we check for the directory and script file
 if [[ ! -d "$HOME/.nvm" ]] || [[ ! -s "$HOME/.nvm/nvm.sh" ]]; then
@@ -989,6 +1001,15 @@ if [[ "$INSTALL_EUPORIE" == true ]]; then
   [ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env"
   uv tool install euporie --with ipykernel --with matplotlib --with pandas
   echo "✅ euporie installed"
+fi
+
+# Install graphify (with the sql extra so SQL migrations and schemas are mapped too)
+if [[ "$INSTALL_GRAPHIFY" == true ]]; then
+  echo "Installing graphify..."
+  # Fresh uv installs land in ~/.local/bin; pick that up before calling uv
+  [ -f "$HOME/.local/bin/env" ] && . "$HOME/.local/bin/env"
+  uv tool install 'graphifyy[sql]'
+  echo "graphify installed"
 fi
 
 # Install git-filter-repo
@@ -1832,6 +1853,7 @@ command -v brew >/dev/null && echo "✅ Homebrew: $(brew --version | head -n1)"
 command -v git >/dev/null && echo "✅ Git: $(git --version)"
 command -v uv >/dev/null && echo "✅ uv: $(uv --version)"
 command -v euporie >/dev/null && echo "✅ euporie: $(euporie --version)"
+command -v graphify >/dev/null && echo "graphify: $(graphify --version)"
 command -v git-filter-repo >/dev/null && echo "✅ git-filter-repo: $(git-filter-repo --version 2>&1 | head -n1)"
 command -v git-lfs >/dev/null && echo "✅ git-lfs: $(git-lfs --version | head -n1)"
 command -v tmux >/dev/null && echo "✅ tmux: $(tmux -V)"
