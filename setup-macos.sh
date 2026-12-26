@@ -133,6 +133,7 @@ INSTALL_NODE=false
 INSTALL_ZVEC_GREP=false
 CONFIGURE_ZVEC_GREP=false
 INSTALL_CLAUDE_CODE=false
+INSTALL_ANTIGRAVITY_CLI=false
 REGISTER_TODOIST_MCP=false
 INSTALL_AGENT_MAIL=false
 INSTALL_PYENV=false
@@ -801,7 +802,7 @@ else
 fi
 
 if [[ "$INSTALL_ZVEC_GREP" == true ]] || command -v zg &>/dev/null; then
-  if prompt_yes_no "Configure zvec-grep for Codex and Claude Code?"; then
+  if prompt_yes_no "Configure zvec-grep for Codex, Claude Code and agy?"; then
     CONFIGURE_ZVEC_GREP=true
   fi
 fi
@@ -815,8 +816,17 @@ else
   echo "✅ Claude Code CLI already installed"
 fi
 
-if [[ "$INSTALL_CLAUDE_CODE" == true ]] || command -v claude &>/dev/null; then
-  if prompt_yes_no "Register the Todoist MCP server with Claude Code?"; then
+# Check Antigravity CLI (agy)
+if ! command -v agy &>/dev/null; then
+  if prompt_yes_no "Install Google Antigravity CLI (agy)?"; then
+    INSTALL_ANTIGRAVITY_CLI=true
+  fi
+else
+  echo "Antigravity CLI (agy) already installed"
+fi
+
+if [[ "$INSTALL_CLAUDE_CODE" == true || "$INSTALL_ANTIGRAVITY_CLI" == true ]] || command -v claude &>/dev/null || command -v agy &>/dev/null; then
+  if prompt_yes_no "Register the Todoist MCP server with Claude Code and agy?"; then
     REGISTER_TODOIST_MCP=true
   fi
 fi
@@ -1118,6 +1128,13 @@ if [[ "$INSTALL_CLAUDE_CODE" == true ]]; then
     echo "❌ Claude Code CLI installation failed"
     exit 1
   fi
+fi
+
+# Install Google Antigravity CLI (agy)
+if [[ "$INSTALL_ANTIGRAVITY_CLI" == true ]]; then
+  echo "Installing Google Antigravity CLI (agy)..."
+  brew install --cask antigravity-cli
+  echo "Antigravity CLI (agy) installed"
 fi
 
 # Install Bitwarden CLI
@@ -1879,6 +1896,7 @@ command -v node >/dev/null && echo "✅ Node.js: $(node --version)"
 command -v npm >/dev/null && echo "✅ npm: $(npm --version)"
 command -v zg >/dev/null && echo "zvec-grep: $(zg version)"
 command -v claude >/dev/null && echo "✅ Claude Code CLI: $(claude --version 2>/dev/null | head -n1)"
+command -v agy >/dev/null && echo "Antigravity CLI: $(agy --version 2>/dev/null | head -n1)"
 
 ls /Applications/ 2>/dev/null | grep -qi "brave" && echo "✅ Brave Browser: Installed"
 ls /Applications/ 2>/dev/null | grep -qi "bambustudio" && echo "Bambu Studio: Installed"

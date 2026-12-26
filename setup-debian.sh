@@ -1912,6 +1912,7 @@ command -v node >/dev/null && echo "✅ Node.js: $(node --version)"
 command -v npm >/dev/null && echo "✅ npm: $(npm --version)"
 command -v zg >/dev/null && echo "zvec-grep: $(zg version)"
 command -v claude >/dev/null && echo "✅ Claude Code CLI: $(claude --version 2>/dev/null | head -n1)"
+command -v agy >/dev/null && echo "Antigravity CLI: $(agy --version 2>/dev/null | head -n1)"
 
 command -v brave-browser >/dev/null && echo "✅ Brave Browser: Installed"
 command -v google-chrome >/dev/null && echo "✅ Google Chrome: Installed"
