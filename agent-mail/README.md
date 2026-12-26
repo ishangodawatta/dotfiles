@@ -83,6 +83,11 @@ only the vault and dotfiles with the personal machines. On the personal Mac:
   sends the XPS token automatically; on the work Mac (which has no
   `remote-token`), the same vault-shared Codex configuration falls back to the
   local `environment.sh`.
+- Antigravity CLI (`agy`) does not support a dynamic `headersHelper`, so
+  `agent-mail/register-agy.sh` reads the header from `http-headers.sh` and
+  writes `agent_mail` into local, unsynced `~/.gemini/config/mcp_config.json`
+  with mode `0600` (directory mode `0700`). Re-run `register-agy.sh` if the
+  bearer token is rotated.
 - The user copies the token; agents never display it:
 
   ```sh

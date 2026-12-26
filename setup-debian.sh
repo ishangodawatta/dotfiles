@@ -168,6 +168,7 @@ INSTALL_NODE=false
 INSTALL_ZVEC_GREP=false
 CONFIGURE_ZVEC_GREP=false
 INSTALL_CLAUDE_CODE=false
+INSTALL_ANTIGRAVITY_CLI=false
 REGISTER_TODOIST_MCP=false
 INSTALL_PYENV=false
 INSTALL_PYTHON=false
@@ -409,7 +410,7 @@ else
 fi
 
 if [[ "$INSTALL_ZVEC_GREP" == true ]] || command -v zg &>/dev/null; then
-  if prompt_yes_no "Configure zvec-grep for Codex and Claude Code?"; then
+  if prompt_yes_no "Configure zvec-grep for Codex, Claude Code and agy?"; then
     CONFIGURE_ZVEC_GREP=true
   fi
 fi
@@ -423,8 +424,17 @@ else
   echo "✅ Claude Code CLI already installed"
 fi
 
-if [[ "$INSTALL_CLAUDE_CODE" == true ]] || command -v claude &>/dev/null; then
-  if prompt_yes_no "Register the Todoist MCP server with Claude Code?"; then
+# Check Antigravity CLI (agy)
+if ! command -v agy &>/dev/null; then
+  if prompt_yes_no "Install Google Antigravity CLI (agy)?"; then
+    INSTALL_ANTIGRAVITY_CLI=true
+  fi
+else
+  echo "Antigravity CLI (agy) already installed"
+fi
+
+if [[ "$INSTALL_CLAUDE_CODE" == true || "$INSTALL_ANTIGRAVITY_CLI" == true ]] || command -v claude &>/dev/null || command -v agy &>/dev/null; then
+  if prompt_yes_no "Register the Todoist MCP server with Claude Code and agy?"; then
     REGISTER_TODOIST_MCP=true
   fi
 fi
@@ -1159,6 +1169,24 @@ if [[ "$INSTALL_CLAUDE_CODE" == true ]]; then
   fi
 fi
 
+# Install Google Antigravity CLI (agy)
+if [[ "$INSTALL_ANTIGRAVITY_CLI" == true ]]; then
+  echo "Installing Google Antigravity CLI (agy)..."
+
+  if ! command -v curl &>/dev/null; then
+    echo "curl is required for this installer but was not found"
+    exit 1
+  fi
+
+  if curl -fsSL https://antigravity.google/cli/install.sh | bash; then
+    export PATH="$HOME/.local/bin:$PATH"
+    echo "Antigravity CLI (agy) installed"
+  else
+    echo "Antigravity CLI installation failed"
+    exit 1
+  fi
+fi
+
 # Install OpenAI Codex CLI
 if [[ "$INSTALL_CODEX" == true ]]; then
   echo "🤖 Installing OpenAI Codex CLI..."
@@ -1730,9 +1758,14 @@ fi
 
 # Configure integrations after linking so they update the shared agent configuration.
 if [[ "$CONFIGURE_ZVEC_GREP" == true ]]; then
-  echo "Configuring zvec-grep for Codex and Claude Code..."
+  echo "Configuring zvec-grep for Codex, Claude Code and agy..."
   zg install --target codex --yes
   zg install --target claude --yes
+  # zg install has no Antigravity target, so register its MCP server directly.
+  # The zvec-grep guidance reaches agy through the shared AGENTS.md.
+  if command -v agy &>/dev/null; then
+    agy mcp add zvec_grep zg server --stdio >/dev/null
+  fi
   echo "zvec-grep agent integrations configured"
 fi
 
@@ -1741,13 +1774,18 @@ fi
 # machine needs this step plus a one-off sign-in via /mcp inside Claude Code.
 if [[ "$REGISTER_TODOIST_MCP" == true ]]; then
   if ! command -v claude &>/dev/null; then
-    echo "Claude Code CLI not on PATH; rerun setup to register the Todoist MCP server"
+    echo "Claude Code CLI not on PATH; skipping Claude Todoist MCP registration"
   elif claude mcp get todoist &>/dev/null; then
     echo "Todoist MCP server already registered with Claude Code"
   else
     echo "Registering Todoist MCP server with Claude Code..."
     claude mcp add --scope user --transport http todoist https://ai.todoist.net/mcp
     echo "Todoist MCP server registered. Run /mcp inside Claude Code to sign in."
+  fi
+  # Antigravity CLI keeps its own list; the OAuth sign-in happens in agy.
+  if command -v agy &>/dev/null; then
+    agy mcp add todoist https://ai.todoist.net/mcp >/dev/null
+    echo "Todoist MCP server registered with agy. Sign in from inside agy."
   fi
 fi
 
@@ -1824,6 +1862,14 @@ if [[ "$INSTALL_AGENT_MAIL" == true ]]; then
           claude mcp add-json --scope user agent_mail \
             "{\"type\":\"http\",\"url\":\"http://127.0.0.1:8765/mcp/\",\"headersHelper\":\"$AGENT_MAIL_CONFIG/http-headers.sh\"}"
         fi
+      fi
+      # Antigravity CLI does not support headersHelper, so register-agy.sh
+      # copies the Authorization header from http-headers.sh into mode-0600
+      # ~/.gemini/config/mcp_config.json without exposing it on argv.
+      if command -v agy >/dev/null 2>&1; then
+        AGENT_MAIL_CONFIG_DIR="$AGENT_MAIL_CONFIG" AGENT_MAIL_URL="http://127.0.0.1:8765/mcp/" \
+          "$AGENT_MAIL_SRC/agent-mail/register-agy.sh"
+        echo "agent_mail MCP server registered with agy (mcp_config.json mode 0600)"
       fi
       echo "MCP Agent Mail installed and running on 127.0.0.1:8765"
     else

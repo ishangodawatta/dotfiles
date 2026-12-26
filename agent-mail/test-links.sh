@@ -88,3 +88,22 @@ if AGENT_MAIL_CONFIG_DIR="$hdr_bad" "$helper" >/dev/null 2>&1; then
   fail 'http-headers.sh accepted an invalid remote token'
 fi
 printf '%s\n' 'PASS: http-headers.sh token selection and validation'
+
+# Verify register-agy.sh writes agent_mail with 0600 permissions and preserves other servers.
+agy_dir="$test_root/agy-config"
+mkdir -p "$agy_dir"
+printf '{"mcpServers":{"todoist":{"serverUrl":"https://ai.todoist.net/mcp","disabled":false}}}\n' > "$agy_dir/mcp_config.json"
+AGENT_MAIL_CONFIG_DIR="$hdr_local" AGENT_MAIL_HEADERS_HELPER="$helper" AGY_CONFIG_DIR="$agy_dir" \
+  "$SCRIPT_DIR/agent-mail/register-agy.sh"
+[[ "$(ls -ld "$agy_dir" | cut -c 1-10)" == drwx------ ]] || fail 'agy config dir is not 0700'
+[[ "$(ls -l "$agy_dir/mcp_config.json" | cut -c 1-10)" == -rw------- ]] || fail 'agy mcp_config.json is not 0600'
+python3 - "$agy_dir/mcp_config.json" <<'PY'
+import json, sys
+data = json.load(open(sys.argv[1]))
+assert data["mcpServers"]["todoist"]["serverUrl"] == "https://ai.todoist.net/mcp"
+am = data["mcpServers"]["agent_mail"]
+assert am["serverUrl"] == "http://127.0.0.1:8765/mcp/"
+assert am["headers"]["Authorization"] == "Bearer remote_tok_456"
+assert am["disabled"] is False
+PY
+printf '%s\n' 'PASS: register-agy.sh updates mcp_config.json with mode 0600'

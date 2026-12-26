@@ -1835,6 +1835,14 @@ if [[ "$INSTALL_AGENT_MAIL" == true ]]; then
             "{\"type\":\"http\",\"url\":\"$AGENT_MAIL_URL\",\"headersHelper\":\"$AGENT_MAIL_HELPER\"}"
         fi
       fi
+      # Antigravity CLI does not support headersHelper, so register-agy.sh
+      # copies the Authorization header from http-headers.sh into mode-0600
+      # ~/.gemini/config/mcp_config.json without exposing it on argv.
+      if command -v agy >/dev/null 2>&1; then
+        AGENT_MAIL_CONFIG_DIR="$AGENT_MAIL_CONFIG" AGENT_MAIL_URL="$AGENT_MAIL_URL" \
+          "$AGENT_MAIL_SRC/agent-mail/register-agy.sh"
+        echo "agent_mail MCP server registered with agy (mcp_config.json mode 0600)"
+      fi
     else
       echo "MCP Agent Mail download or signature verification failed; nothing installed"
     fi

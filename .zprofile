@@ -42,6 +42,7 @@ unset _arch_bin
 # takes precedence and would split them into a second cache.
 export HF_HUB_CACHE="$HOME/src/models/huggingface/hub"
 export OLLAMA_MODELS="$HOME/src/models/ollama"
+export ZVEC_GREP_MODEL_CACHE="$HOME/src/models/zvec-grep"
 
 # API keys
 [ -f "$HOME/src/.keys" ] && source "$HOME/src/.keys"
