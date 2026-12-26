@@ -5,7 +5,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { parseProcesses, markAttachClients, parseOpenFiles, readHeader, sessionFromFile, startTime, claudeRegistry, resolvePane } = require("../lib/sessions");
+const { parseProcesses, markAttachClients, parseOpenFiles, readHeader, codexSessionIdFromPath, sessionFromFile, startTime, claudeRegistry, resolvePane } = require("../lib/sessions");
 const { resumeCmd, buildRestoreScript, activeSessionIds } = require("../bin/ghostty-resurrect");
 
 const idA = "01234567-1111-4222-8333-123456789abc";
@@ -35,6 +35,40 @@ test("resumed and forked main sessions use transcript identity and project direc
   assert.equal(result.cwd, "/project");
 });
 
+test("segmented Codex filenames identify the thread rather than its segment", () => {
+  const segmented = fileFor(idA).replace(".jsonl", `_${idB}.jsonl`);
+  assert.equal(codexSessionIdFromPath(fileFor(idA)), idA);
+  assert.equal(codexSessionIdFromPath(segmented), idA);
+  for (const file of [segmented.replace(idB, "invalid"), segmented.replace(idB, idB.replace(/-/g, "a")),
+    segmented.replace(".jsonl", `_${idB}.jsonl`), segmented.replace("rollout-", "other-"), `${segmented}.bak`]) {
+    assert.equal(codexSessionIdFromPath(file), null);
+  }
+});
+
+test("segmented Codex transcripts require matching main-thread metadata", () => {
+  const segmented = fileFor(idA).replace(".jsonl", `_${idB}.jsonl`);
+  for (const source of ["cli", "vscode"]) {
+    const entry = { type: "session_meta", payload: { id: idA, source, cwd: "/project" } };
+    assert.equal(sessionFromFile("codex", segmented, () => entry)?.sessionId, idA);
+    assert.throws(() => sessionFromFile("codex", segmented, () => ({ ...entry, payload: { ...entry.payload, id: idB } })), /Invalid Codex session metadata/);
+    assert.equal(sessionFromFile("codex", segmented, () => ({ ...entry, payload: { ...entry.payload, parent_thread_id: idB } })), null);
+    assert.equal(sessionFromFile("codex", segmented, () => ({ ...entry, payload: { ...entry.payload, source: { subagent: {} } } })), null);
+  }
+  const files = new Map([[10, { files: [fileFor(idA), segmented] }]]);
+  assert.equal(resolvePane(pane(), [agent(10)], files, header).sessionId, idA);
+});
+
+test("accepts both main Codex sources whilst excluding delegated sessions", () => {
+  for (const source of ["cli", "vscode"]) {
+    const metadata = () => ({ type: "session_meta", payload: { id: idA, source, cwd: "/project", forked_from_id: idB } });
+    assert.equal(sessionFromFile("codex", fileFor(idA), metadata).sessionId, idA);
+    assert.equal(sessionFromFile("codex", fileFor(idA), () => ({ ...metadata(), payload: { ...metadata().payload, parent_thread_id: idB } })), null);
+  }
+  for (const source of ["exec", { subagent: {} }, undefined]) {
+    assert.equal(sessionFromFile("codex", fileFor(idA), () => ({ type: "session_meta", payload: { id: idA, source, cwd: "/project" } })), null);
+  }
+});
+
 test("follows a launcher and app-server child without selecting sub-agent transcripts", () => {
   const procs = [agent(10, "ttys001", { tool: null }), agent(11, "ttys001", { ppid: 10, pgid: 10 }), agent(12, "??", { ppid: 11, pgid: 10 })];
   const files = new Map([[12, { files: [fileFor(idA), fileFor(idB)] }]]);
@@ -57,6 +91,13 @@ test("rejects process races and terminal reuse", () => {
 test("a background agent does not turn a foreground shell into an agent pane", () => {
   const procs = [agent(10, "ttys001", { tool: null }), agent(11, "ttys001", { ppid: 10 })];
   assert.equal(resolvePane(pane(), procs, new Map(), header).tool, "shell");
+});
+
+test("a shell keeps its directory even with a stale Codex title", () => {
+  const result = resolvePane({ ...pane(), title: `codex | ${idA} | project` }, [agent(10, "ttys001", { tool: null })], new Map());
+  assert.equal(result.tool, "shell");
+  assert.equal(result.cwd, "/stale-shell-cwd");
+  assert.equal(result.sessionId, undefined);
 });
 
 test("recognises Claude attach clients only from their own arguments", () => {

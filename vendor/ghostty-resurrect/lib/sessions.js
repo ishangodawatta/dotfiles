@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { titleSession } = require("./codex-title");
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -105,17 +106,23 @@ function readHeader(file) {
   }
 }
 
+function codexSessionIdFromPath(file) {
+  const match = path.basename(file).match(/^rollout-.*-([0-9a-f-]{36})(?:_([0-9a-f-]{36}))?\.jsonl$/i);
+  if (!match || !UUID.test(match[1]) || (match[2] && !UUID.test(match[2]))) return null;
+  // A paginated transcript can append a segment UUID after the thread UUID.
+  return match[1];
+}
+
 function sessionFromFile(tool, file, header = readHeader) {
-  const name = path.basename(file);
   if (tool === "codex") {
-    const match = name.match(/^rollout-.*-([0-9a-f-]{36})\.jsonl$/i);
-    if (!match || !UUID.test(match[1])) return null;
+    const sessionId = codexSessionIdFromPath(file);
+    if (!sessionId) return null;
     const entry = header(file);
     const meta = entry.payload;
-    if (entry.type !== "session_meta" || !meta || meta.id !== match[1]) {
+    if (entry.type !== "session_meta" || !meta || meta.id !== sessionId) {
       throw new Error(`Invalid Codex session metadata: ${file}`);
     }
-    if (meta.source !== "cli" || meta.parent_thread_id) return null;
+    if (!["cli", "vscode"].includes(meta.source) || meta.parent_thread_id) return null;
     if (!path.isAbsolute(meta.cwd || "")) throw new Error(`Missing session directory: ${file}`);
     const boundary = file.lastIndexOf("/sessions/");
     if (boundary < 0) throw new Error(`Unknown Codex session storage: ${file}`);
@@ -167,7 +174,7 @@ function claudeRegistry(dir, procs, started = startTime) {
   return result;
 }
 
-function resolveAgent(agent, procs, files, header = readHeader, claude = new Map()) {
+function resolveAgent(agent, procs, files, header = readHeader, claude = new Map(), pane = {}) {
   const ids = descendants(agent.pid, procs);
   const paths = new Set([...ids].flatMap((pid) => files.get(pid)?.files || []));
   const sessions = new Map();
@@ -178,8 +185,17 @@ function resolveAgent(agent, procs, files, header = readHeader, claude = new Map
   const recorded = agent.tool === "claude" && claude.get(agent.pid);
   // Disagreeing open-file and hook evidence counts as two identities.
   if (recorded) sessions.set(recorded.sessionId, { ...sessions.get(recorded.sessionId), ...recorded });
+  const titled = agent.tool === "codex" && titleSession(pane, files.get(agent.pid)?.files || [],
+    (file) => sessionFromFile("codex", file, header), run);
+  if (titled) {
+    if (sessions.size && !sessions.has(titled.sessionId)) {
+      throw new Error("Codex title and open transcripts disagree; previous backup retained");
+    }
+    return { ...titled, tool: agent.tool, processId: agent.pid };
+  }
   if (sessions.size !== 1) {
-    throw new Error(`${agent.tool} PID ${agent.pid}: expected one open main conversation, found ${sessions.size}; previous backup retained`);
+    const hint = agent.tool === "codex" ? '; configure tui.terminal_title = ["app-name", "thread-id", "project-name"] for shared-server sessions' : "";
+    throw new Error(`${agent.tool} PID ${agent.pid}: expected one open main conversation, found ${sessions.size}; previous backup retained${hint}`);
   }
   return { ...sessions.values().next().value, tool: agent.tool, processId: agent.pid };
 }
@@ -194,7 +210,7 @@ function resolvePane(pane, procs, files, header = readHeader, claude = new Map()
   if (roots.length > 1) throw new Error(`Pane ${pane.terminalId}: ambiguous agent processes; previous backup retained`);
   if (!roots.length) return { ...pane, tool: "shell" };
   if (roots[0].attachClient) return { ...pane, tool: "shell", cwd: files.get(roots[0].pid)?.cwd || pane.cwd };
-  const { transcriptExists, ...session } = resolveAgent(roots[0], procs, files, header, claude);
+  const { transcriptExists, ...session } = resolveAgent(roots[0], procs, files, header, claude, pane);
   const cwd = session.cwd || files.get(roots[0].pid)?.cwd || pane.cwd;
   // A brand-new Claude conversation has no transcript until its first message,
   // so there is nothing to resume yet; reopen it as a shell in that directory.
@@ -209,4 +225,4 @@ function inspectProcesses(procs = processes(), claudeDir = null) {
 }
 
 module.exports = { UUID, run, parseProcesses, markAttachClients, processes, descendants, parseOpenFiles,
-  openFiles, readHeader, sessionFromFile, startTime, claudeRegistry, resolveAgent, resolvePane, inspectProcesses };
+  openFiles, readHeader, codexSessionIdFromPath, sessionFromFile, startTime, claudeRegistry, resolveAgent, resolvePane, inspectProcesses };

@@ -8,6 +8,10 @@ Agent-facing guidance. This file extends `README.md` — see it for setup, vault
 - [`setup-symlinks.sh`](setup-symlinks.sh) — the single copy of the symlink wiring, sourced by both setup scripts and runnable standalone. Consult it before adding new linking logic.
 - [`setup-macos.sh`](setup-macos.sh) / [`setup-debian.sh`](setup-debian.sh) — platform provisioning, plus the platform-only links (karabiner) and the Raycast next-steps stage.
 
+## Ghostty session recovery
+
+Before changing the recovery integration, read the bundled [Work Codex compatibility note](vendor/ghostty-resurrect/README.md#work-codex-compatibility). It records the possibly Work-specific failure and the bundled integration. Do not assume public Codex compatibility or replace the bundled implementation wholesale with an upstream version that lacks its backup protections.
+
 ## Invariants
 
 - Setup scripts are idempotent. Re-run freely; never add state that breaks on re-run.

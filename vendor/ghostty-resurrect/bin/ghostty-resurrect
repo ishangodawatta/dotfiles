@@ -26,7 +26,8 @@ const STORE = process.env.GHOSTTY_RESURRECT_DIR || join(HOME, ".config", "ghostt
 const CLAUDE_DIR = join(STORE, "claude");
 const US = ""; // field separator emitted by the capture AppleScript
 
-const { UUID, run, processes, inspectProcesses, sessionFromFile, startTime, resolvePane: resolveProcessPane } = require("../lib/sessions");
+const { UUID, run, processes, inspectProcesses, codexSessionIdFromPath, sessionFromFile, startTime, resolvePane: resolveProcessPane } = require("../lib/sessions");
+const { verifyTitlePanes } = require("../lib/codex-title");
 const { prepareStore, cleanInterruptedWrites, snapshotPath, readJSON, atomicJSON, panes, validateSnapshot,
   sameInstance, sessionIds, autoDecision } = require("../lib/storage");
 
@@ -47,7 +48,7 @@ tell application "Ghostty"
       if selected of t then set sel to "1"
       set out to out & "T" & US & sel & US & (name of t) & LF
       repeat with trm in terminals of t
-        set out to out & "P" & US & (working directory of trm) & US & (name of trm) & US & (id of trm) & US & (pid of trm) & US & (tty of trm) & LF
+        set out to out & "P" & US & (working directory of trm) & US & (name of trm) & US & (id of trm) & US & (pid of trm) & US & (tty of trm) & US & (name override of trm) & LF
       end repeat
     end repeat
   end repeat
@@ -66,8 +67,8 @@ function parseLayout(raw) {
       curTab = { name: parts[2] || "", selected: parts[1] === "1", panes: [] };
       curWin.tabs.push(curTab);
     } else if (parts[0] === "P" && curTab) {
-      if (parts.length !== 6 || !parts[3] || !/^\d+$/.test(parts[4])) throw new Error("Invalid Ghostty pane data");
-      curTab.panes.push({ cwd: parts[1] || HOME, title: parts[2] || "", terminalId: parts[3], pid: Number(parts[4]), tty: parts[5] });
+      if (![6, 7].includes(parts.length) || !parts[3] || !/^\d+$/.test(parts[4])) throw new Error("Invalid Ghostty pane data");
+      curTab.panes.push({ cwd: parts[1] || HOME, title: parts[2] || "", terminalId: parts[3], pid: Number(parts[4]), tty: parts[5], titleOverride: parts[6] || "" });
     } else if (line) {
       throw new Error("Invalid Ghostty layout data");
     }
@@ -85,12 +86,21 @@ function currentContext(procs = processes()) {
   };
 }
 
-function capture(name) {
-  const windows = parseLayout(osascript(CAPTURE));
-  const { procs, files, claude } = inspectProcesses(processes(), CLAUDE_DIR);
+function resolveLayout(raw, { procs, files, claude }, readCurrent = () => osascript(CAPTURE)) {
+  const windows = parseLayout(raw);
   for (const window of windows) for (const tab of window.tabs) {
     tab.panes = tab.panes.map((pane) => resolveProcessPane(pane, procs, files, undefined, claude));
   }
+  const allPanes = panes({ windows });
+  if (allPanes.some((pane) => pane.identitySource === "title")) verifyTitlePanes(allPanes, readCurrent(), US);
+  return windows;
+}
+
+function capture(name) {
+  const raw = osascript(CAPTURE);
+  const inspected = inspectProcesses(processes(), CLAUDE_DIR);
+  const windows = resolveLayout(raw, inspected);
+  const { procs } = inspected;
   return validateSnapshot({ schemaVersion: 2, name, savedAt: new Date().toISOString(), context: currentContext(procs), windows });
 }
 
@@ -173,11 +183,11 @@ function autoBackup() {
   atomicJSON(statusPath, { checkedAt: new Date().toISOString(), status: decision.save ? "current" : "protected", reason: decision.reason, recoveryPending: decision.recoveryPending || Boolean(decision.state.awaiting) });
 }
 
-function activeSessionIds(files, claude = new Map()) {
-  const ids = new Set([...claude.values()].map((session) => session.sessionId));
+function activeSessionIds(files, claude = new Map(), livePanes = []) {
+  const ids = new Set([...claude.values(), ...livePanes].flatMap((session) => session.sessionId ? [session.sessionId] : []));
   for (const record of files.values()) for (const file of record.files) {
-    const match = basename(file).match(/(?:^|-)([0-9a-f-]{36})\.jsonl$/i);
-    if (match && UUID.test(match[1])) ids.add(match[1]);
+    const id = codexSessionIdFromPath(file) || basename(file).match(/^([0-9a-f-]{36})\.jsonl$/i)?.[1];
+    if (id && UUID.test(id)) ids.add(id);
   }
   return ids;
 }
@@ -194,11 +204,11 @@ function restoreSelection(snapshot, activeIds, terminalIds, missingOnly) {
 }
 
 function liveRestoreSelection(snapshot, missingOnly) {
-  const { files, claude } = inspectProcesses(processes(), CLAUDE_DIR);
-  let terminalIds = new Set();
-  try { terminalIds = new Set(panes({ windows: parseLayout(osascript(CAPTURE)) }).map((p) => p.terminalId)); }
+  const inspected = inspectProcesses(processes(), CLAUDE_DIR);
+  let livePanes = [];
+  try { livePanes = panes({ windows: resolveLayout(osascript(CAPTURE), inspected) }); }
   catch (error) { if (error.code !== "NO_WINDOWS") throw error; }
-  return restoreSelection(snapshot, activeSessionIds(files, claude), terminalIds, missingOnly);
+  return restoreSelection(snapshot, activeSessionIds(inspected.files, inspected.claude, livePanes), new Set(livePanes.map((p) => p.terminalId)), missingOnly);
 }
 
 async function restore(snapshot, missingOnly) {
@@ -367,7 +377,7 @@ Usage:
   }
 }
 
-module.exports = { capture, parseLayout, currentContext, resumeCmd, buildRestoreScript,
+module.exports = { capture, parseLayout, resolveLayout, currentContext, resumeCmd, buildRestoreScript,
   restoreSelection, activeSessionIds, claudeHook, summarize, CAPTURE };
 if (require.main === module) {
   main().catch((error) => {

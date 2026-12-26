@@ -1,6 +1,6 @@
 {
   "name": "ghostty-resurrect",
-  "version": "0.2.0-local.2",
+  "version": "0.2.0-local.3",
   "description": "Back up & restore Ghostty tabs, panes, and the Claude Code / Codex CLI sessions running inside them — the tmux-resurrect of Ghostty + AI coding agents.",
   "bin": {
     "ghostty-resurrect": "bin/ghostty-resurrect"
