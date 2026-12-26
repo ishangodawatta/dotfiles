@@ -1247,6 +1247,11 @@ if [[ "$INSTALL_CUA_DRIVER" == true ]]; then
     claude mcp add --scope user --transport stdio cua-driver \
       -- "$(command -v cua-driver)" mcp 2>/dev/null || true
   fi
+  # Google Antigravity CLI keeps its own per-machine list in
+  # ~/.gemini/config/mcp_config.json; `agy mcp add` adds or updates.
+  if command -v agy >/dev/null 2>&1; then
+    agy mcp add cua-driver "$(command -v cua-driver)" mcp >/dev/null || true
+  fi
 
   echo "✅ Cua Driver installed, daemon registered, MCP server added"
   echo "   Run 'cua-driver permissions grant' to authorise Accessibility and Screen Recording"
@@ -1704,6 +1709,11 @@ if [[ "$CONFIGURE_ZVEC_GREP" == true ]]; then
   echo "Configuring zvec-grep for Codex and Claude Code..."
   zg install --target codex --yes
   zg install --target claude --yes
+  # zg install has no Antigravity target, so register its MCP server directly.
+  # The zvec-grep guidance reaches agy through the shared AGENTS.md.
+  if command -v agy &>/dev/null; then
+    agy mcp add zvec_grep zg server --stdio >/dev/null
+  fi
   echo "zvec-grep agent integrations configured"
 fi
 
@@ -1719,6 +1729,11 @@ if [[ "$REGISTER_TODOIST_MCP" == true ]]; then
     echo "Registering Todoist MCP server with Claude Code..."
     claude mcp add --scope user --transport http todoist https://ai.todoist.net/mcp
     echo "Todoist MCP server registered. Run /mcp inside Claude Code to sign in."
+  fi
+  # Antigravity CLI keeps its own list; the OAuth sign-in happens in agy.
+  if command -v agy &>/dev/null; then
+    agy mcp add todoist https://ai.todoist.net/mcp >/dev/null
+    echo "Todoist MCP server registered with agy. Sign in from inside agy."
   fi
 fi
 
