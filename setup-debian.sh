@@ -1171,6 +1171,11 @@ if [[ "$INSTALL_ANTIGRAVITY_CLI" == true ]]; then
   fi
 fi
 
+if [[ "${INSTALL_ORCHESTRATOR:-false}" == true ]]; then
+  bash "$(dirname "${BASH_SOURCE[0]}")/setup-orchestrator.sh"
+fi
+
+
 # Install OpenAI Codex CLI
 if [[ "$INSTALL_CODEX" == true ]]; then
   echo "🤖 Installing OpenAI Codex CLI..."

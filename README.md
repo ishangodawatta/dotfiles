@@ -282,6 +282,9 @@ All three setup scripts also offer to install `graphify` (`graphifyy[sql]` via `
 
 All three scripts can register Todoist's hosted MCP server (`https://ai.todoist.net/mcp`) with Claude Code at user scope: macOS and Debian prompt for it, Windows does it whenever the `claude` CLI is present. The registration lives in `~/.claude.json` and the OAuth grant is stored locally, neither of which syncs between machines, so after setup run `/mcp` inside Claude Code once per machine to sign in. Both `setup-macos.sh` (`brew install --cask antigravity-cli`) and `setup-debian.sh` (`https://antigravity.google/cli/install.sh`) offer to install Google Antigravity CLI (`agy`) and register the shared MCP servers in `~/.gemini/config/mcp_config.json` (`todoist`, plus `cua-driver` on macOS); sign in to Todoist from inside `agy`.
 
+On Debian or Ubuntu with systemd, run `./setup-orchestrator.sh` or set `INSTALL_ORCHESTRATOR=true` for `./setup-debian.sh`. This installs the stable Orchestrator host once and starts a local user service. Check it with `~/.local/bin/ao service status`. Account linking and remote access are separate.
+
+
 The [Agent Mail service](agent-mail/README.md) is deprecated because routine inbox checks consume session context. Normal setup skips it. For an explicit service installation on macOS or Debian, set `INSTALL_AGENT_MAIL=true` for the setup command. This does not register clients. Existing services and archives are preserved. Use `./setup-symlinks.sh --agent-mail` to refresh the helpers manually.
 
 ### Bootstrap on a new machine
