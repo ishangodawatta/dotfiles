@@ -377,6 +377,8 @@ This asymmetry exists because Codex auto-writes per-project trust entries into i
 
 **Codex auto-writes can pollute vaulted config.** Codex CLI writes back to `~/.codex/config.toml` (symlinked to `agents/codex-config.toml`) when you `cd` into a new project — adding `[projects."<path>"] trust_level = "trusted"` entries. These appear in the vaulted file. That is by design and intended; the file accumulates entries over time. There is an open OpenAI issue (openai/codex#15433) asking for trust state to be separable from global config.
 
+For a machine-specific provider, keep a regular `~/.codex/config.toml` and create `~/.codex/keep-local-config`. The shell setup scripts then leave the config untouched whilst still linking instructions and skills. Remove the marker and rerun setup to resume sharing the config.
+
 **Existing local Codex config is not a blocker.** If `~/.codex/config.toml` already exists as a regular file when setup runs, the setup scripts back it up to `~/.codex/config.toml.bak` and then link `agents/codex-config.toml` in its place. If Codex or a manual edit later replaces the symlink with a real file, copy any wanted changes into the vaulted config and rerun setup to restore the symlink.
 
 ### Cross-machine sync

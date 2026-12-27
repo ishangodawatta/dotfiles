@@ -155,7 +155,9 @@ link_agent_config() {
   
   # OpenAI Codex config, shared helpers, and cross-agent skills.
   mkdir -p "$HOME/.codex" "$HOME/.agents"
-  link_file "$HOME/src/obsidian/projects/agents/codex-config.toml" "$HOME/.codex/config.toml"
+  if [[ ! -f "$HOME/.codex/keep-local-config" ]]; then
+    link_file "$HOME/src/obsidian/projects/agents/codex-config.toml" "$HOME/.codex/config.toml"
+  fi
   link_file "$HOME/src/obsidian/projects/agents/AGENTS.md" "$HOME/.codex/AGENTS.md"
   link_dir "$HOME/src/obsidian/projects/agents/bin" "$HOME/.agents/bin"
   link_dir "$HOME/src/obsidian/projects/agents/skills" "$HOME/.agents/skills"
