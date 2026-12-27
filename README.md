@@ -284,9 +284,6 @@ All three scripts can register Todoist's hosted MCP server (`https://ai.todoist.
 
 On Debian or Ubuntu with systemd, run `./setup-orchestrator.sh` or set `INSTALL_ORCHESTRATOR=true` for `./setup-debian.sh`. This installs the stable Orchestrator host once and starts a local user service. Check it with `~/.local/bin/ao service status`. Account linking and remote access are separate.
 
-
-The [Agent Mail service](agent-mail/README.md) is deprecated because routine inbox checks consume session context. Normal setup skips it. For an explicit service installation on macOS or Debian, set `INSTALL_AGENT_MAIL=true` for the setup command. This does not register clients. Existing services and archives are preserved. Use `./setup-symlinks.sh --agent-mail` to refresh the helpers manually.
-
 ### Bootstrap on a new machine
 
 ```
