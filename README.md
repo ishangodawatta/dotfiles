@@ -123,6 +123,9 @@ Install or reinstall with `./setup-vault-autopush.sh`; the template is
   python3 3.8 or newer are on the job's `PATH` (`~/.local/bin`, Homebrew,
   then the system); `brew install git` if Apple's git is older.
 - iCloud placeholders (`*.icloud`) are never committed.
+- iCloud conflict copies among git's refs (such as `main 2`) make every fetch
+  fail, so each run first moves them to
+  `~/.local/state/vault-autopush/stray-refs/` and logs it.
 - Log: `~/Library/Logs/vault-autopush.log` (trimmed to the last 500 lines).
 
 **Full Disk Access (vault in iCloud Drive).** macOS refuses background jobs

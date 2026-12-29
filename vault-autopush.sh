@@ -57,6 +57,20 @@ for marker in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD; do
     fi
 done
 
+# iCloud can leave conflict copies such as "main 2" among git's refs, and one
+# bad ref makes every fetch fail. Git never allows a space in a ref name, so
+# any such file is stray. Keep a copy outside the vault, then remove it.
+STRAY_DIR="${VAULT_STRAY_DIR:-$HOME/.local/state/vault-autopush/stray-refs}"
+while IFS= read -r -d '' stray; do
+    kept="$STRAY_DIR/$(date '+%Y%m%d-%H%M%S')/${stray#"$gitdir"/}"
+    if mkdir -p "$(dirname "$kept")" && cp -p "$stray" "$kept" \
+        && cmp -s "$stray" "$kept" && rm "$stray"; then
+        log "moved stray ref file '${stray#"$gitdir"/}' to $kept"
+    else
+        log "error: could not move stray ref file '$stray'"
+    fi
+done < <(find "$gitdir/refs" -type f -name '* *' -print0)
+
 branch=$(git rev-parse --abbrev-ref HEAD)
 upstream="origin/$branch"
 if ! git fetch -q origin >> "$LOG" 2>&1; then

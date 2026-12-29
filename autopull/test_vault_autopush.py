@@ -47,6 +47,7 @@ class VaultAutopushTest(unittest.TestCase):
             "STUB_PLAN": str(self.plan),
             "STUB_LOG": str(self.calls),
             "VAULT_AUTOPUSH_LOG": str(self.log),
+            "VAULT_STRAY_DIR": str(self.root / "stray"),
             "TMPDIR": str(self.root),
         })
         (self.root / "gitconfig").write_text(
@@ -110,6 +111,27 @@ class VaultAutopushTest(unittest.TestCase):
         self.assertEqual(self.autopush().returncode, 0, self.logtext())
         self.assertEqual(self.remote_file("new.md"), "hello\n")
         self.assertIn("pushed", self.logtext())
+
+    def test_stray_ref_file_is_moved_out_and_the_run_continues(self):
+        # A conflict copy from a file-sync tool, naming a commit git cannot find.
+        refs = self.vault / ".git" / "refs" / "remotes" / "origin"
+        (refs / "main 2").write_text("1" * 40 + "\n")
+        self.push_other({"b.md": "from the other machine\n"})
+        self.write(self.vault, "new.md", "hello\n")
+        self.assertEqual(self.autopush().returncode, 0, self.logtext())
+        self.assertEqual(self.remote_file("new.md"), "hello\n")
+        self.assertFalse((refs / "main 2").exists())
+        kept = list((self.root / "stray").glob("*/refs/remotes/origin/main 2"))
+        self.assertEqual([p.read_text() for p in kept], ["1" * 40 + "\n"])
+        self.assertIn("moved stray ref file", self.logtext())
+
+    def test_valid_refs_are_left_alone(self):
+        self.git(self.vault, "branch", "feature/x-2")
+        self.git(self.vault, "tag", "v2")
+        before = self.git(self.vault, "for-each-ref")
+        self.assertEqual(self.autopush().returncode, 0, self.logtext())
+        self.assertEqual(self.git(self.vault, "for-each-ref"), before)
+        self.assertFalse((self.root / "stray").exists())
 
     def test_upstream_change_is_merged_before_committing(self):
         self.write(self.vault, "new.md", "hello\n")
